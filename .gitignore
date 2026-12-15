@@ -1,0 +1,18 @@
+# secrets
+.env
+.env.*
+*.key
+config.local.*
+# build / deps
+node_modules/
+dist/
+build/
+target/
+__pycache__/
+.venv/
+# generated audio
+*.wav
+*.mp3
+# OS / editor
+.DS_Store
+.vscode/
