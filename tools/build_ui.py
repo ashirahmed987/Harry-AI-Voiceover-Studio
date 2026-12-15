@@ -70,6 +70,10 @@ def main() -> None:
     start = h.index('<div class="demo-links">')
     end = h.index("</div>", start) + len("</div>")
     h = h[:start] + h[end:]
+    # the design's demo script -> the app's real script (ui/app.js, based on it)
+    start = h.index("<script>\nconst $=")
+    end = h.index("</script>", start) + len("</script>")
+    h = h[:start] + '<script src="app.js"></script>' + h[end:]
     # shell script last
     h = rep(h, "</body>", '<script src="shell.js"></script>\n</body>')
     OUT.write_text(h, encoding="utf-8")

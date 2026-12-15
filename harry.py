@@ -7,7 +7,8 @@ message bridge ("harry"): window controls, dragging/resizing the frameless
 window, the window title, saved settings and opening links in the browser.
 
 Settings live in ~/.config/harry/config.json (theme etc.).
-The Gemini API key is NOT stored here (it goes in the system keyring, step 2).
+The Gemini API key is NOT stored there: it lives in the system keyring
+(keystore.py) and never reaches the page, the disk or a log.
 """
 import json
 import os
@@ -21,11 +22,14 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, Gtk, WebKit2  # noqa: E402
 
+from voice import Voice  # noqa: E402
+
 APP_ID = "harry"
 APP_NAME = "Harry — AI Voiceover Studio"
 HERE = Path(__file__).resolve().parent
 UI = HERE / "ui" / "index.html"
 ICON = HERE / "assets" / "harry.svg"
+SAMPLE = HERE / "assets" / "harry-sample.ogg"
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "harry"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 DEFAULT_CONFIG = {"theme": "dark"}
@@ -48,6 +52,8 @@ def load_config() -> dict:
         for k, allowed in SAVABLE.items():
             if data.get(k) in allowed:
                 cfg[k] = data[k]
+        if isinstance(data.get("key_added"), str) and len(data["key_added"]) == 10:
+            cfg["key_added"] = data["key_added"]
     except (OSError, ValueError):
         pass
     return cfg
@@ -142,13 +148,18 @@ class HarryWindow(Gtk.ApplicationWindow):
         self.connect("window-state-event", self.on_state)
         self.connect("configure-event", self.on_configure)
         self.system = SystemTheme(self.on_system_theme)
+        self.voice = Voice(self.emit, self.cfg, lambda: save_config(self.cfg))
+        self.connect("destroy", lambda *a: self.voice.cleanup())
 
         ucm = WebKit2.UserContentManager()
         ucm.register_script_message_handler("harry")
         ucm.connect("script-message-received::harry", self.on_message)
         # settings are available to the page before its own scripts run
         ucm.add_script(WebKit2.UserScript(
-            "window.HARRY_CFG = " + json.dumps({**self.cfg, "systemDark": self.system.dark}) + ";",
+            "window.HARRY_CFG = " + json.dumps({
+                "theme": self.cfg["theme"], "systemDark": self.system.dark,
+                "sampleUrl": SAMPLE.as_uri() if SAMPLE.exists() else "",
+                **self.voice.key_info()}) + ";",
             WebKit2.UserContentInjectedFrames.TOP_FRAME,
             WebKit2.UserScriptInjectionTime.START, None, None))
 
@@ -167,6 +178,10 @@ class HarryWindow(Gtk.ApplicationWindow):
 
     def js(self, code: str) -> None:
         self.web.evaluate_javascript(code, -1, None, None, None, None, None)
+
+    def emit(self, event: str, data: dict) -> None:
+        """Send an event to the page (window.harryEvent)."""
+        self.js(f"window.harryEvent&&harryEvent({json.dumps(event)},{json.dumps(data)})")
 
     def show_view(self, v: str) -> None:
         """Switch screens when Harry is launched again with --settings / --welcome."""
@@ -247,6 +262,23 @@ class HarryWindow(Gtk.ApplicationWindow):
                 save_config(self.cfg)
         elif cmd == "open":
             self.open_url(str(msg.get("url") or ""))
+        # ---- Harry's voice
+        elif cmd == "connect":
+            self.voice.connect_key(str(msg.get("key") or ""), str(msg.get("where") or "welcome"))
+        elif cmd == "test-key":
+            self.voice.test_key()
+        elif cmd == "remove-key":
+            self.voice.remove_key()
+        elif cmd == "paste":
+            target = str(msg.get("target") or "")
+            Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).request_text(
+                lambda _c, text: self.emit("paste", {"target": target, "text": (text or "").strip()[:500]}))
+        elif cmd == "generate" and isinstance(msg.get("paras"), list):
+            self.voice.generate(msg["paras"], msg.get("style"))
+        elif cmd == "redo" and isinstance(msg.get("paras"), list):
+            self.voice.redo(msg.get("i"), msg["paras"], msg.get("style"))
+        elif cmd == "check-net":
+            self.voice.check_net(announce=bool(msg.get("announce")))
 
     def begin_drag(self, edge):
         seat = Gdk.Display.get_default().get_default_seat()
