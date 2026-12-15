@@ -16,3 +16,5 @@ __pycache__/
 # OS / editor
 .DS_Store
 .vscode/
+# designs live on the PC only (~/Desktop/Voiceover)
+design/
