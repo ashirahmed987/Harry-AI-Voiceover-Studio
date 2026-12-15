@@ -43,12 +43,80 @@ def load_config() -> dict:
     cfg = dict(DEFAULT_CONFIG)
     try:
         data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return cfg
         for k, allowed in SAVABLE.items():
             if data.get(k) in allowed:
                 cfg[k] = data[k]
     except (OSError, ValueError):
         pass
     return cfg
+
+
+def view_from_args(args) -> str:
+    for a in args[1:]:
+        if a in ("--settings", "--welcome"):
+            return a[2:]
+    return ""
+
+
+# Edit items kept in the right-click menu of text fields (everything else is removed).
+A = WebKit2.ContextMenuAction
+EDIT_ACTIONS = {A.CUT, A.COPY, A.PASTE, A.PASTE_AS_PLAIN_TEXT, A.DELETE, A.SELECT_ALL,
+                A.SPELLING_GUESS, A.NO_GUESSES_FOUND, A.IGNORE_SPELLING, A.LEARN_SPELLING,
+                A.INSERT_EMOJI}
+
+
+class SystemTheme:
+    """Whether the desktop is in dark mode, and a callback when that changes.
+
+    WebKitGTK's prefers-color-scheme only follows a GTK theme literally named
+    "Adwaita-dark", so Mint's dark themes look light to the page. Read the
+    desktop's own setting instead: the XDG portal color-scheme
+    (1 = dark, 2 = light), falling back to the GTK theme name.
+    """
+
+    def __init__(self, on_change):
+        self.on_change = on_change
+        self.portal = None
+        self.scheme = 0
+        try:
+            self.portal = Gio.DBusProxy.new_for_bus_sync(
+                Gio.BusType.SESSION, Gio.DBusProxyFlags.DO_NOT_AUTO_START, None,
+                "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+                "org.freedesktop.portal.Settings", None)
+            self.scheme = self.read_portal()
+            self.portal.connect("g-signal", self.on_portal_signal)
+        except GLib.Error:
+            self.portal = None
+        Gtk.Settings.get_default().connect("notify::gtk-theme-name", lambda *a: self.changed())
+
+    def read_portal(self) -> int:
+        for method in ("ReadOne", "Read"):
+            try:
+                v = self.portal.call_sync(method, GLib.Variant("(ss)", ("org.freedesktop.appearance", "color-scheme")),
+                                          Gio.DBusCallFlags.NONE, 1000, None).unpack()[0]
+                return int(v)
+            except (GLib.Error, TypeError, ValueError):
+                continue
+        return 0
+
+    def on_portal_signal(self, _proxy, _sender, signal, params):
+        if signal == "SettingChanged":
+            ns, key, value = params.unpack()
+            if ns == "org.freedesktop.appearance" and key == "color-scheme":
+                self.scheme = int(value)
+                self.changed()
+
+    @property
+    def dark(self) -> bool:
+        if self.scheme in (1, 2):
+            return self.scheme == 1
+        name = Gtk.Settings.get_default().get_property("gtk-theme-name") or ""
+        return "dark" in name.lower()
+
+    def changed(self):
+        self.on_change(self.dark)
 
 
 def save_config(cfg: dict) -> None:
@@ -59,8 +127,9 @@ def save_config(cfg: dict) -> None:
 
 
 class HarryWindow(Gtk.ApplicationWindow):
-    def __init__(self, app: Gtk.Application):
+    def __init__(self, app: Gtk.Application, args):
         super().__init__(application=app, title=APP_NAME)
+        self.dev = "--dev" in args
         self.cfg = load_config()
         self.set_default_size(1280, 800)
         self.set_size_request(1100, 700)
@@ -69,37 +138,72 @@ class HarryWindow(Gtk.ApplicationWindow):
         if ICON.exists():
             self.set_icon_from_file(str(ICON))
         self.maxed = False
+        self.normal_size = (1280, 800)     # size to go back to after maximise
         self.connect("window-state-event", self.on_state)
+        self.connect("configure-event", self.on_configure)
+        self.system = SystemTheme(self.on_system_theme)
 
         ucm = WebKit2.UserContentManager()
         ucm.register_script_message_handler("harry")
         ucm.connect("script-message-received::harry", self.on_message)
         # settings are available to the page before its own scripts run
         ucm.add_script(WebKit2.UserScript(
-            "window.HARRY_CFG = " + json.dumps(self.cfg) + ";",
+            "window.HARRY_CFG = " + json.dumps({**self.cfg, "systemDark": self.system.dark}) + ";",
             WebKit2.UserContentInjectedFrames.TOP_FRAME,
             WebKit2.UserScriptInjectionTime.START, None, None))
 
         self.web = WebKit2.WebView.new_with_user_content_manager(ucm)
         self.web.set_background_color(Gdk.RGBA(0, 0, 0, 1))   # no white flash on start
         s = self.web.get_settings()
-        s.set_enable_developer_extras("--dev" in sys.argv)
+        s.set_enable_developer_extras(self.dev)
         s.set_allow_file_access_from_file_urls(True)
         s.set_enable_back_forward_navigation_gestures(False)
         self.web.connect("decide-policy", self.on_policy)
-        self.web.connect("context-menu", lambda *a: "--dev" not in sys.argv)  # no "Reload/Back" menu
+        self.web.connect("context-menu", self.on_menu)
+        self.web.connect("create", self.on_create)
         self.add(self.web)
-        self.web.load_uri(UI.as_uri() + self.start_hash())
+        v = view_from_args(args)
+        self.web.load_uri(UI.as_uri() + ("#" + v if v else ""))
 
-    @staticmethod
-    def start_hash() -> str:
-        for a in sys.argv[1:]:
-            if a in ("--settings", "--welcome"):
-                return "#" + a[2:]
-        return ""
+    def js(self, code: str) -> None:
+        self.web.evaluate_javascript(code, -1, None, None, None, None, None)
+
+    def show_view(self, v: str) -> None:
+        """Switch screens when Harry is launched again with --settings / --welcome."""
+        if v:
+            self.js(f"window.view&&view({json.dumps(v)})")
+
+    def on_system_theme(self, dark: bool) -> None:
+        self.js(f"window.harrySystemDark&&harrySystemDark({str(dark).lower()})")
+
+    # ---- right-click: edit items in text fields (and Copy on selected text), nothing else
+    def on_menu(self, _view, menu, _event, hit):
+        if self.dev:
+            return False
+        if not (hit.context_is_editable() or hit.context_is_selection()):
+            return True
+        allowed = EDIT_ACTIONS if hit.context_is_editable() else {A.COPY}
+        for item in list(menu.get_items()):
+            if item.get_stock_action() not in allowed and not item.is_separator():
+                menu.remove(item)
+        items = menu.get_items()
+        while items and items[0].is_separator():          # tidy leftover separators
+            menu.remove(items[0]); items = menu.get_items()
+        while items and items[-1].is_separator():
+            menu.remove(items[-1]); items = menu.get_items()
+        return not items
+
+    # ---- target=_blank links / window.open(): open in the browser, never a new window
+    def on_create(self, _view, action):
+        self.open_url(action.get_request().get_uri())
+        return None
 
     # ---- links: only our own files load inside the window; web links open in the browser
     def on_policy(self, _view, decision, kind):
+        if kind == WebKit2.PolicyDecisionType.NEW_WINDOW_ACTION:
+            decision.ignore()
+            self.open_url(decision.get_navigation_action().get_request().get_uri())
+            return True
         if kind == WebKit2.PolicyDecisionType.NAVIGATION_ACTION:
             uri = decision.get_navigation_action().get_request().get_uri()
             if not uri.startswith("file://"):
@@ -122,7 +226,11 @@ class HarryWindow(Gtk.ApplicationWindow):
         if cmd == "min":
             self.iconify()
         elif cmd == "max":
-            self.unmaximize() if self.maxed else self.maximize()
+            if self.maxed:
+                self.unmaximize()
+            else:
+                self.normal_size = self.get_size()
+                self.maximize()
         elif cmd == "close":
             self.close()
         elif cmd == "drag":
@@ -149,10 +257,19 @@ class HarryWindow(Gtk.ApplicationWindow):
         else:
             self.begin_resize_drag(edge, 1, x, y, t)
 
+    def on_configure(self, _w, _event):
+        win = self.get_window()
+        if not self.maxed and win and not (win.get_state() & Gdk.WindowState.MAXIMIZED):
+            self.normal_size = self.get_size()
+        return False
+
     def on_state(self, _w, event):
+        was = self.maxed
         self.maxed = bool(event.new_window_state & Gdk.WindowState.MAXIMIZED)
-        self.web.evaluate_javascript(f"window.harrySetMaxed&&harrySetMaxed({str(self.maxed).lower()})",
-                                     -1, None, None, None, None, None)
+        if was and not self.maxed:
+            w, h = self.normal_size        # the window manager adds a few px on restore
+            GLib.timeout_add(60, lambda: (self.resize(w, h), False)[1])
+        self.js(f"window.harrySetMaxed&&harrySetMaxed({str(self.maxed).lower()})")
         return False
 
 
@@ -161,24 +278,30 @@ class HarryApp(Gtk.Application):
         super().__init__(application_id="io.local.harry", flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.win = None
 
-    def do_command_line(self, _cmdline):
-        self.activate()
+    def do_command_line(self, cmdline):
+        args = cmdline.get_arguments()
+        if self.win is None:
+            self.win = HarryWindow(self, args)
+            self.win.connect("destroy", lambda *a: self.quit())
+            self.win.show_all()
+        else:                              # a second launch brings Harry to the front
+            self.win.show_view(view_from_args(args))
+        self.win.present()
         return 0
 
     def do_activate(self):
-        if self.win is None:
-            self.win = HarryWindow(self)
-            self.win.show_all()
-        self.win.present()                 # a second launch just brings Harry to the front
+        if self.win is not None:
+            self.win.present()
 
 
 def main() -> int:
     GLib.set_prgname(APP_ID)               # matches StartupWMClass in harry.desktop
     GLib.set_application_name("Harry")
+    Gdk.set_program_class("Harry")         # WM_CLASS "harry", "Harry"
     if not UI.exists():
         print("ui/index.html is missing. Run: python3 tools/build_ui.py", file=sys.stderr)
         return 1
-    return HarryApp().run(sys.argv[:1])
+    return HarryApp().run(sys.argv)
 
 
 if __name__ == "__main__":

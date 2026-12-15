@@ -29,12 +29,19 @@
   sendTitle();
 
   /* ---- theme: Dark / Light / System, saved on this PC ---- */
+  /* "System" follows the desktop's dark/light setting, which harry.py reads
+     (WebKit's prefers-color-scheme doesn't see Mint's dark themes). */
   let choice = cfg.theme || 'dark';
+  let sysDark = cfg.systemDark !== undefined ? !!cfg.systemDark
+    : !matchMedia('(prefers-color-scheme: light)').matches;   // opened in a browser
   const designSetTheme = window.setTheme;          // from the design script
-  window.setTheme = (t) => { choice = t; designSetTheme(t); post({ cmd: 'save', key: 'theme', value: t }); };
-  const mq = matchMedia('(prefers-color-scheme: light)');
-  mq.addEventListener('change', () => { if (choice === 'system') designSetTheme('system'); });
-  designSetTheme(choice);
+  const apply = (t) => {
+    designSetTheme(t === 'system' ? (sysDark ? 'dark' : 'light') : t);
+    document.querySelectorAll('[data-th]').forEach((b) => b.classList.toggle('on', b.dataset.th === t));
+  };
+  window.setTheme = (t) => { choice = t; apply(t); post({ cmd: 'save', key: 'theme', value: t }); };
+  window.harrySystemDark = (on) => { sysDark = !!on; if (choice === 'system') apply('system'); };
+  apply(choice);
 
   /* ---- links that open in the browser ---- */
   document.addEventListener('click', (e) => {
