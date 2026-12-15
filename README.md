@@ -1,8 +1,11 @@
 # Harry — AI Voiceover Studio
 
-A desktop voiceover app for Linux Mint with one voice, **Harry**. Harry uses Google Gemini's "Charon" voice and speaks casually, like talking to a friend.
+Ahmad's desktop voiceover app for Linux Mint. One voice, **Harry** (Google Gemini TTS voice "Charon").
 
-- Design: `~/Desktop/Voiceover/design/voiceover-main.html` (main screen, Settings, first launch)
-- Project notes: `~/Desktop/Voiceover/PROJECT.md`
+- Design (source of truth): `~/Desktop/Voiceover/design/voiceover-main.html` (Iris). Notes: `~/Desktop/Voiceover/PROJECT.md`.
+- `harry.py`: native window (GTK 3 + WebKitGTK, already on Mint). `ui/`: the app UI built from the design.
+- `tools/build_ui.py`: rebuilds `ui/index.html` from the design. `ui/shell.js`: window controls, theme saving, links.
+- Install / update the launcher: `./install.sh`, then open **Harry** from the menu. Dev tools: `python3 harry.py --dev`.
+- Settings: `~/.config/harry/config.json`. The Gemini API key is never stored in this repo or in files.
 
-The Gemini API key is entered in the app's Settings and stored locally. It is never committed.
+Fonts: Geist + Geist Mono (SIL Open Font License, `ui/fonts/OFL-Geist.txt`).
