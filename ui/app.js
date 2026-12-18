@@ -1,8 +1,8 @@
 /* Harry — the app's page logic.
    Based on Iris's design script (design/voiceover-main.html); the demo parts are
    replaced with the real thing: the Gemini key, generating paragraphs, Redo,
-   real playback, the waveform and the internet state. Projects, export and the
-   remaining settings are step 3 and still behave like the design for now. */
+   real playback, the waveform, the internet state, projects (autosaved),
+   search, export and the default settings. */
 const $=(q,r=document)=>r.querySelector(q), $$=(q,r=document)=>[...r.querySelectorAll(q)];
 const CFG=window.HARRY_CFG||{};
 const post=(o)=>{try{window.webkit.messageHandlers.harry.postMessage(JSON.stringify(o))}catch(e){}};
@@ -11,14 +11,9 @@ let tt,undoFn=null;function toast(m,ms){undoFn=null;const t=$('#toast');t.classL
 function toastUndo(m,fn){const t=$('#toast');t.innerHTML='';t.append(m);const b=document.createElement('button');b.className='undo';b.dataset.undo='';b.textContent='Undo';t.append(b);
   t.classList.add('show','act');undoFn=fn;clearTimeout(tt);tt=setTimeout(()=>{t.classList.remove('show','act');undoFn=null},6000)}
 function runUndo(){const f=undoFn;undoFn=null;$('#toast').classList.remove('show','act');clearTimeout(tt);if(f)f()}
-const S={gen:false,busy:false,ids:[],playing:false,t:0,speed:1,fmt:'MP3',offline:false,durs:[],total:0,audio:null,
+const S={gen:false,busy:false,ids:[],playing:false,t:0,speed:1,fmt:CFG.fmt||'MP3',loading:false,pid:'',list:[],offline:false,durs:[],total:0,audio:null,
   hasKey:!!CFG.hasKey,keyLast4:CFG.keyLast4||'',keyAdded:CFG.keyAdded||''};
-const START=[
-  "Okay so, real talk. You've been editing videos the hard way, and I've been there too.",
-  "This is Flowcut. You drop your clip in, and it finds the best bits for you. No timeline, no headache.",
-  "It cuts the silences, adds captions, and gets it ready for Reels, Shorts and TikTok in one go.",
-  "Honestly? It took me two minutes. So yeah, give it a try. Link's right below."
-];
+const CASUAL=CFG.casual||'Say this casually and relaxed, like talking to a friend.';
 const WPS=2.5; // casual pace ≈ 150 words a minute
 const fmt=s=>{s=Math.max(0,Math.round(s));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -32,12 +27,47 @@ function paraHTML(i,txt){return `<div class="para" data-i="${i}">
     <div class="acts"><button class="mini" data-pp aria-label="Play paragraph"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15c0 .8.9 1.3 1.6.9l12-7.5c.6-.4.6-1.4 0-1.8l-12-7.5C7.9 3.2 7 3.7 7 4.5z"/></svg></button>
     <button class="mini regen" data-regen><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 4v5h-5"/></svg>Redo</button>
     <button class="mini del" data-del aria-label="Delete paragraph" title="Delete paragraph"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5h16M9 6.5V4.8c0-.7.6-1.3 1.3-1.3h3.4c.7 0 1.3.6 1.3 1.3v1.7M6.2 6.5l.9 12.8c.1.9.8 1.7 1.8 1.7h6.2c1 0 1.7-.8 1.8-1.7l.9-12.8M10 11v6M14 11v6"/></svg></button></div></div></div>`}
-function render(){const sc=$('[data-script]');sc.innerHTML=START.map((t,i)=>paraHTML(i,t)).join('')+`<button class="addp" data-add><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>Add paragraph</button>`;count();}
+function render(list){list=list&&list.length?list:[{text:'',state:'',dur:0}];const sc=$('[data-script]');sc.innerHTML=list.map((p,i)=>paraHTML(i,p.text)).join('')+`<button class="addp" data-add><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>Add paragraph</button>`;count();}
 function paraText(p){const tx=p.querySelector('[data-tx]');return (p.classList.contains('playing')?(tx.dataset.raw||tx.innerText):tx.innerText).replace(/\s+/g,' ').trim()}
 function texts(){return $$('.para').map(paraText)}
 function count(){const t=texts().filter(Boolean),w=t.join(' ').split(/\s+/).filter(Boolean).length;
-  $('[data-words]').textContent=w;$('[data-len]').textContent=fmt(w/WPS);$('[data-paras]').textContent=t.length;genNote();}
+  $('[data-words]').textContent=w;$('[data-len]').textContent=fmt(w/WPS);$('[data-paras]').textContent=t.length;genNote();scheduleSave();}
 function mood(){return $('[data-mood]').value.trim()}
+
+/* ---------- projects (saved on this PC by harry.py) ---------- */
+let saveT;const savedEl=$('.saved'),savedTx=[...savedEl.childNodes].find(n=>n.nodeType===3&&n.textContent.trim());
+function setSaved(on){if(savedTx)savedTx.textContent=on?'Saved':'Saving…';savedEl.style.opacity=on?'':'.7'}
+function scheduleSave(){if(S.loading||!S.pid)return;setSaved(false);clearTimeout(saveT);saveT=setTimeout(saveNow,500)}
+function saveNow(){clearTimeout(saveT);if(S.loading||!S.pid)return;post({cmd:'save-project',name:$('.head input').value,mood:mood(),paras:texts()})}
+function pjName(n){return n&&n.trim()?n.trim():'Untitled'}
+function when(ts){const d=new Date(ts*1000),now=new Date(),day=86400000,a=new Date(now.getFullYear(),now.getMonth(),now.getDate())-new Date(d.getFullYear(),d.getMonth(),d.getDate());
+  return a<=0?'Today':a<=day?'Yesterday':d.toLocaleDateString('en-GB',{day:'numeric',month:'short'})}
+function drawList(){const q=($('[data-q]')?.value||'').trim().toLowerCase(),box=$('.plist');
+  const items=S.list.filter(p=>!q||(p.name+' '+p.text).toLowerCase().includes(q));
+  box.innerHTML=items.map(p=>`<button class="pj${p.id===S.pid?' on':''}" data-pid="${p.id}"><b>${esc(pjName(p.name))}</b><span>${when(p.updated)} · ${fmt(p.total)}</span></button>`).join('')
+    ||`<p style="font-size:12px;color:var(--t3);padding:9px 10px">${q?'No projects match':'Nothing saved yet'}</p>`;}
+function openProject(d){S.loading=true;clearTimeout(saveT);stopSample();stop();noAudio();if(undoFn){undoFn=null;$('#toast').classList.remove('show','act')}
+  S.pid=d.id;$('.head input').value=d.name;$('[data-mood]').value=d.mood||CFG.mood||CASUAL;
+  $$('[data-chip]').forEach(c=>c.classList.toggle('on',c.dataset.chip===$('[data-mood]').value));
+  render(d.paras);$$('.para').forEach((p,i)=>{const q=d.paras[i];if(!q)return;if(q.state==='done'){p.classList.add('done');setDur(p,`<i class="ok"></i>${fmt(q.dur)}`)}else if(q.state==='edited')setDur(p,'edited')});
+  lockDel();setBusy(false);if(!W.classList.contains('v-settings')&&!W.classList.contains('v-welcome'))view(null);fileName();
+  S.loading=false;setSaved(true);drawList();}
+// the design's search box becomes a real search field
+(()=>{const sb=$('.search'),tn=[...sb.childNodes].find(n=>n.nodeType===3&&n.textContent.trim());const i=document.createElement('input');
+  i.dataset.q='';i.placeholder='Search projects';i.setAttribute('aria-label','Search projects');
+  i.style.cssText='flex:1;min-width:0;background:none;border:0;outline:0;font:inherit;color:var(--t);height:100%';
+  if(tn)tn.replaceWith(i);else sb.insertBefore(i,sb.querySelector('kbd'));sb.addEventListener('click',()=>i.focus());
+  i.addEventListener('input',drawList);i.addEventListener('keydown',e=>{if(e.key==='Escape'){i.value='';drawList();i.blur()}
+    if(e.key==='Enter'){const f=$('.plist [data-pid]');if(f)f.click()}});})();
+$('.head input').placeholder='Untitled';
+/* export folder + default format (Settings) */
+$$('[data-toast="Opens the folder picker"]').forEach(b=>{b.removeAttribute('data-toast');b.dataset.folder=''});
+const folderLabels=[$('.folder span'),...$$('.settings .row .l span')].filter(e=>e&&e.textContent.trim()==='~/Videos/Voiceovers');
+function setFolder(f){folderLabels.forEach(e=>e.textContent=f)}
+function setFmt(f){S.fmt=f;$$('[data-fmt]').forEach(b=>b.classList.toggle('on',b.dataset.fmt===f));$('[data-exp-l]').textContent='Export '+f;
+  $$('[data-segs] button').forEach(b=>b.classList.toggle('on',b.textContent.trim()===f));fileName()}
+function fileName(){const n=$('.head input').value.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,60).replace(/-+$/,'')||'voiceover';
+  const e=$$('.settings .row .l span span').find(x=>/\.(mp3|wav)$/.test(x.textContent));if(e)e.textContent=n+'.'+S.fmt.toLowerCase()}
 function setDur(p,html){p.querySelector('[data-dur]').innerHTML=html}
 
 /* ---------- waveform ---------- */
@@ -125,6 +155,8 @@ function loadTake(d){const was=S.playing,keepT=d.quiet?S.t:0;stop();
   $('[data-tot]').textContent=fmt(S.total);$('[data-wave]').classList.remove('empty');buildWave(d.peaks);marks();paint();$('[data-export]').disabled=false;
   if(was)play();}
 
+function exportBusy(on){const b=$('[data-export]');b.disabled=on||!S.gen;b.classList.toggle('busy',on);$('[data-exp-l]').textContent=on?'Exporting…':'Export '+S.fmt}
+
 /* Hear Harry: the reference clip from AI Studio */
 let sample,sampleOrb;
 function stopSample(){if(sample){sample.pause();sample=null}if(sampleOrb){if(sampleOrb!==$('[data-orb]')||!(S.playing||S.busy))sampleOrb.classList.remove('talk');sampleOrb=null}}
@@ -148,7 +180,7 @@ window.harryEvent=(ev,d)=>{const paras=$$('.para');
     if(d.state==='done'){p.classList.add('done');setDur(p,`<i class="ok"></i>${fmt(d.dur)}`)}
     if(d.state==='error'){p.classList.remove('done');setDur(p,'failed')}
     if(d.progress!=null)$('[data-gbar]').style.width=(d.progress*100)+'%';return}
-  if(ev==='take'&&d.quiet){loadTake(d);return}
+  if(ev==='take'&&d.quiet){if(d.open)S.t=0;loadTake(d);if(d.open)setBusy(false);return}
   if(ev==='take'){loadTake(d);setBusy(false);   // after loadTake, so the button reads "Generate again"
     if(d.failed&&d.failed.length)return;   // the gen-failed message follows
     if(d.redo!=null)toast('Paragraph '+(d.redo+1)+' redone · rest kept');
@@ -171,6 +203,13 @@ window.harryEvent=(ev,d)=>{const paras=$$('.para');
     return toast(d.ok?'Key works ✓ Harry answered in '+d.secs+' s':d.kind==='badkey'?'That key isn\'t working any more. Paste a new one below':d.message,4200)}
   if(ev==='key-removed'){if(!d.ok)return toast(d.message,4200);Object.assign(S,{hasKey:false,keyLast4:'',keyAdded:''});keyStat();genNote();
     toast('Key removed');return setTimeout(()=>view('welcome'),500)}
+  if(ev==='project')return openProject(d);
+  if(ev==='take-none'){noAudio();return}
+  if(ev==='projects'){S.list=d.items||[];if(d.current)S.pid=d.current;return drawList()}
+  if(ev==='saved'){if(d.id===S.pid)setSaved(true);return}
+  if(ev==='folder'){setFolder(d.folder);return toast('Voiceovers will be saved to '+d.folder)}
+  if(ev==='exported'){exportBusy(false);return toast('Saved '+d.file+' to '+d.folder+(d.missing?' · '+d.missing+' paragraph'+(d.missing>1?'s':'')+' not recorded yet':''),4200)}
+  if(ev==='export-failed'){exportBusy(false);return toast(d.message,4200)}
   if(ev==='paste'){const i=$(d.target==='welcome'?'[data-wkey]':'[data-key-in]');if(!d.text)return toast('The clipboard is empty');i.value=d.text;i.focus();return toast('Pasted from clipboard')}
 };
 
@@ -184,20 +223,25 @@ document.addEventListener('click',e=>{const t=e.target;
   const pp=t.closest('[data-pp]');if(pp){if(!S.gen)return toast('Generate first, then press play');const i=+pp.closest('.para').dataset.i;
     if(!(S.durs[i]>0))return toast('This paragraph has no audio yet. Press Generate');seek(S.durs.slice(0,i).reduce((a,b)=>a+b,0)+.01);if(!S.playing)play();return}
   const wv=t.closest('[data-wave]');if(wv&&S.gen){const r=wv.getBoundingClientRect();seek((e.clientX-r.left)/r.width*total());return}
-  const ch=t.closest('[data-chip]');if(ch){$$('[data-chip]').forEach(c=>c.classList.toggle('on',c===ch));$('[data-mood]').value=ch.dataset.chip;toast('Mood: '+ch.textContent+' · applies on next Generate');return}
-  const f=t.closest('[data-fmt]');if(f){S.fmt=f.dataset.fmt;$$('[data-fmt]').forEach(b=>b.classList.toggle('on',b===f));$('[data-exp-l]').textContent='Export '+S.fmt;return}
-  if(t.closest('[data-export]'))return toast('Export comes in the next update');
+  const ch=t.closest('[data-chip]');if(ch){$$('[data-chip]').forEach(c=>c.classList.toggle('on',c===ch));$('[data-mood]').value=ch.dataset.chip;scheduleSave();toast('Mood: '+ch.textContent+' · applies on next Generate');return}
+  const f=t.closest('[data-fmt]');if(f){S.fmt=f.dataset.fmt;$$('[data-fmt]').forEach(b=>b.classList.toggle('on',b===f));$('[data-exp-l]').textContent='Export '+S.fmt;fileName();return}
+  if(t.closest('[data-export]')){if(S.busy)return toast('Wait until Harry finishes recording');if(!S.gen)return toast('Generate first, then export');
+    saveNow();exportBusy(true);return post({cmd:'export',fmt:S.fmt})}
+  if(t.closest('[data-folder]'))return post({cmd:'choose-folder'});
+  const pj=t.closest('[data-pid]');if(pj){if(S.busy)return toast('Wait until Harry finishes, then switch projects');if(pj.dataset.pid!==S.pid){saveNow();post({cmd:'open-project',id:pj.dataset.pid})}else view(null);return}
   if(t.closest('[data-sample]'))return hear($('[data-orb]'));
   if(t.closest('[data-speed]')){S.speed=S.speed===1?1.25:S.speed===1.25?1.5:S.speed===1.5?.75:1;if(S.audio)S.audio.playbackRate=S.speed;
     t.closest('[data-speed]').textContent={1:'1.0',1.25:'1.25',1.5:'1.5',.75:'0.75'}[S.speed]+'×';return}
   if(t.closest('[data-net]'))return post({cmd:'check-net',announce:true});
   if(t.closest('[data-theme-t]')){const l=document.documentElement.dataset.theme==='dark';setTheme(l?'light':'dark');return}
   if(t.closest('[data-add]')){const n=$$('.para').length;t.closest('[data-add]').insertAdjacentHTML('beforebegin',paraHTML(n,''));const tx=$$('[data-tx]').pop();tx.focus();lockDel();count();return}
-  if(t.closest('[data-new]'))return toast('Projects come in the next update');
+  if(t.closest('[data-new]')){if(S.busy)return toast('Wait until Harry finishes, then start a new one');saveNow();post({cmd:'new-project'});return}
   const ts=t.closest('[data-toast]');if(ts)return toast(ts.dataset.toast);
 });
 document.addEventListener('input',e=>{if(e.target.closest('[data-tx]')){const p=e.target.closest('.para');if(p.classList.contains('done')){p.classList.remove('done');setDur(p,'edited');}count();}
-  if(e.target.matches('[data-mood]'))$$('[data-chip]').forEach(c=>c.classList.toggle('on',c.dataset.chip===e.target.value));});
+  if(e.target.matches('[data-mood]')){$$('[data-chip]').forEach(c=>c.classList.toggle('on',c.dataset.chip===e.target.value));scheduleSave()}
+  if(e.target.matches('.head input')){scheduleSave();fileName();if(!W.classList.contains('v-settings')&&!W.classList.contains('v-welcome'))$('[data-wintitle]').textContent=pjName(e.target.value)+' — Harry'}
+  if(e.target.matches('[data-def-mood]')){clearTimeout(S.dmT);S.dmT=setTimeout(()=>post({cmd:'save',key:'mood',value:e.target.value}),500)}});
 /* paste plain text only into the script */
 document.addEventListener('paste',e=>{const tx=e.target.closest&&e.target.closest('[data-tx]');if(!tx)return;e.preventDefault();
   document.execCommand('insertText',false,(e.clipboardData.getData('text/plain')||'').replace(/\r/g,''));});
@@ -205,14 +249,15 @@ document.addEventListener('keydown',e=>{const tx=e.target.closest&&e.target.clos
   if(tx&&e.key==='Backspace'&&!e.ctrlKey&&!e.altKey&&!tx.innerText.replace(/\n/g,'').trim()){const p=tx.closest('.para');if($$('.para').indexOf(p)>0&&!S.busy&&!S.playing){e.preventDefault();delPara(p,'key')}}
   // Ctrl+Z outside the text box undoes the last delete (inside the text box it stays normal text undo)
   if(e.ctrlKey&&e.key.toLowerCase()==='z'&&undoFn&&!e.target.closest('[contenteditable],textarea,input')){e.preventDefault();runUndo()}
+  if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();if(W.classList.contains('v-settings'))view(null);const q=$('[data-q]');q.focus();q.select();return}
   if(e.ctrlKey&&e.key==='Enter'){e.preventDefault();if(!W.classList.contains('v-settings')&&!W.classList.contains('v-welcome'))generate()}
   if(e.code==='Space'&&!e.target.closest('[contenteditable],textarea,input,button')&&!W.classList.contains('v-settings')&&!W.classList.contains('v-welcome')){e.preventDefault();S.playing?stop():play()}});
-render();buildWave();paint();lockDel();
+render();buildWave();paint();lockDel();$('.plist').innerHTML='';
 
 /* ===== views: settings + first launch ===== */
 function view(v){W.classList.remove('v-settings','v-welcome');if(v)W.classList.add('v-'+v);history.replaceState(null,'',v?'#'+v:'#');
   stopSample();if(v)stop();
-  $('[data-wintitle]').textContent=v==='settings'?'Settings — Harry':v==='welcome'?'Harry — AI Voiceover Studio':($('.head input').value||'Untitled')+' — Harry';}
+  $('[data-wintitle]').textContent=v==='settings'?'Settings — Harry':v==='welcome'?'Harry — AI Voiceover Studio':pjName($('.head input').value)+' — Harry';}
 function setTheme(t){const real=t==='system'?(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'):t;document.documentElement.dataset.theme=real;$('[data-theme-l]').textContent=real==='light'?'Light mode':'Dark mode';
   $$('[data-th]').forEach(b=>b.classList.toggle('on',b.dataset.th===t));}
 function keyStat(){const k=$('.keystat');if(!k)return;const b=k.querySelector(':scope>div:not(.r)>b'),s=k.querySelector(':scope>div:not(.r)>span');
@@ -224,7 +269,7 @@ document.addEventListener('click',e=>{const t=e.target;
   if(t.closest('[data-open-settings]'))return view('settings');
   if(t.closest('[data-close-settings]'))return view(S.hasKey?null:'welcome');
   const th=t.closest('[data-th]');if(th)return setTheme(th.dataset.th);
-  const sg=t.closest('[data-segs] button');if(sg){sg.parentNode.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b===sg));return toast('New exports default to '+sg.textContent);}
+  const sg=t.closest('[data-segs] button');if(sg){const f=sg.textContent.trim();setFmt(f);post({cmd:'save',key:'fmt',value:f});return toast('New exports default to '+f);}
   const ey=t.closest('[data-eye]');if(ey){e.preventDefault();const i=ey.parentNode.querySelector('input');i.type=i.type==='password'?'text':'password';return;}
   const ps=t.closest('[data-paste]');if(ps)return post({cmd:'paste',target:'settings'});
   if(S.busy&&t.closest('[data-save-key],[data-test-key],[data-remove-key],[data-connect]'))return toast('Wait until Harry finishes recording');
@@ -232,7 +277,7 @@ document.addEventListener('click',e=>{const t=e.target;
     if(S.offline)return toast('No internet. Can\'t check the key right now');sk.disabled=true;sk.textContent='Checking…';post({cmd:'connect',key:v,where:'settings'});return;}
   const tk=t.closest('[data-test-key]');if(tk){if(S.offline)return toast('No internet. Can\'t test the key right now');tk.classList.add('busy');tk.disabled=true;post({cmd:'test-key'});return;}
   if(t.closest('[data-remove-key]'))return post({cmd:'remove-key'});
-  if(t.closest('[data-reset-mood]')){$('[data-def-mood]').value='Say this casually and relaxed, like talking to a friend.';return toast('Default mood reset to casual');}
+  if(t.closest('[data-reset-mood]')){$('[data-def-mood]').value=CASUAL;post({cmd:'save',key:'mood',value:CASUAL});return toast('Default mood reset to casual');}
   if(t.closest('[data-check]'))return post({cmd:'check-net',announce:true});
   if(t.closest('[data-hear-big]'))return hear($('[data-bigorb]'));
   const cn=t.closest('[data-connect]');if(cn){const err=$('[data-werr]');err.classList.remove('show');
@@ -246,6 +291,8 @@ document.addEventListener('input',e=>{if(e.target.matches('[data-wkey]'))$('[dat
 // keep connection text in sync with the online/offline state
 new MutationObserver(()=>{const off=W.classList.contains('offline');$('[data-conn-p]').textContent=off?'Offline':'Online';$('[data-conn-l]').textContent=off?'No internet. Harry can\'t make new audio until you reconnect.':'Gemini is reachable. Harry is ready.'}).observe(W,{attributes:true,attributeFilter:['class']});
 keyStat();genNote();
+$('[data-def-mood]').value=CFG.mood||CASUAL;setFolder(CFG.folder||'~/Videos/Voiceovers');setFmt(S.fmt);
 if(location.hash==='#settings')view('settings');
 else if(location.hash==='#welcome'||!S.hasKey)view('welcome');
-post({cmd:'check-net'});
+post({cmd:'check-net'});post({cmd:'ready'});
+addEventListener('beforeunload',saveNow);

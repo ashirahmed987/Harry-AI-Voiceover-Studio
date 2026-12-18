@@ -1,4 +1,5 @@
-"""Harry's voice: key handling, generating paragraphs, the playable take.
+"""Harry's voice: key handling, generating paragraphs, the playable take,
+and the open project (projects.py) that the clips belong to.
 
 Gemini calls run on a worker thread; results go back to the UI on the GTK
 main loop through `emit(event, data)`. The key stays in this object and the
@@ -6,6 +7,9 @@ system keyring; it is never sent to the page, written to disk or logged.
 """
 import datetime
 import os
+import shutil
+import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -14,6 +18,7 @@ from gi.repository import Gio, GLib
 
 import audio
 import keystore
+import projects
 from gemini import Gemini, GeminiError, list_tts_models
 
 CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "harry"
@@ -39,10 +44,12 @@ class Voice:
         self.models = []                 # TTS models this key can use, best first
         self.lock = threading.Lock()
         self.busy = False
-        self.clips = {}                  # clip id -> pcm (every clip made this session)
+        self.clips = {}                  # clip id -> pcm (clips of the open project)
         self.cache = {}                  # (text, style) -> clip id
         self.take = []                   # clip id per paragraph in the playable take (0 = none)
         self.next_id = 1
+        self.project = None              # the open project (projects.py layout)
+        self.stored = False              # has the open project been written to disk yet
         self.take_n = 0
         self.online = True
         try:
@@ -221,7 +228,7 @@ class Voice:
                     failed += todo[n + 1:]
                     break
                 continue
-            self.cache[(paras[i], style)] = self._keep(pcm)
+            self.cache[(paras[i], style)] = self._keep(pcm, paras[i], style)
             done += 1
             self._set_online(True)
             self._send("para", {"i": i, "state": "done", "dur": round(audio.seconds(pcm), 2),
@@ -254,16 +261,19 @@ class Voice:
             self._send("para", {"i": i, "state": "error"})
             self._fail("gen-failed", e, {"i": i, "redo": True})
             return
-        cid = self.cache[(paras[i], style)] = self._keep(pcm)
+        cid = self.cache[(paras[i], style)] = self._keep(pcm, paras[i], style)
         take = (self.take + [0] * len(paras))[:len(paras)]
         take[i] = cid
         self.take = take
         self._send("para", {"i": i, "state": "done", "dur": round(audio.seconds(pcm), 2)})
         self._publish({"redo": i})
 
-    def _keep(self, pcm: bytes) -> int:
-        cid, self.next_id = self.next_id, self.next_id + 1
-        self.clips[cid] = pcm
+    def _keep(self, pcm: bytes, text: str, style: str) -> int:
+        with self.lock:
+            cid, self.next_id = self.next_id, self.next_id + 1
+            self.clips[cid] = pcm
+            self.project["clips"][cid] = {"text": text, "style": style, "secs": round(audio.seconds(pcm), 3)}
+        audio.write_wav(projects.clip_path(self.project["id"], cid), pcm)
         return cid
 
     def retake(self, ids):
@@ -274,8 +284,12 @@ class Voice:
         self.take = ids
         if any(ids):
             self._publish({"quiet": True})
+        else:
+            self.store()
 
-    def _publish(self, info: dict):
+    def _publish(self, info: dict, save=True):
+        if save:
+            GLib.idle_add(lambda: (self.store(), False)[1])
         pcm, durs = audio.join([self.clips.get(c, b"") for c in self.take])
         self.take_n += 1
         path = CACHE_DIR / f"take-{os.getpid()}-{self.take_n}.wav"
@@ -286,6 +300,165 @@ class Voice:
                             "peaks": audio.peaks(pcm), "total": round(audio.seconds(pcm), 3),
                             "ids": list(self.take), **info})
 
+    # ---------- projects
+    def _state(self) -> dict:
+        """The open project for the page: paragraphs with their recorded state."""
+        p, out = self.project, []
+        for i, text in enumerate(p["paras"]):
+            cid = self.take[i] if i < len(self.take) else 0
+            m = p["clips"].get(cid) if cid else None
+            state = ("done" if m["text"] == text else "edited") if m else ""
+            out.append({"text": text, "state": state, "dur": m["secs"] if m else 0})
+        return {"id": p["id"], "name": p["name"], "mood": p["mood"], "paras": out}
+
+    def send_list(self):
+        items = projects.listing()
+        cur = self.project["id"] if self.project else ""
+        self.emit("projects", {"items": items, "current": cur})
+
+    def store(self):
+        """Write the open project (once it has a name or some text)."""
+        p = self.project
+        if not p or not (self.stored or p["name"].strip() or any(t.strip() for t in p["paras"]) or any(self.take)):
+            return
+        with self.lock:
+            p["take"] = (list(self.take) + [0] * len(p["paras"]))[:len(p["paras"])]
+            p["updated"] = time.time()
+            try:
+                projects.save(p)
+                self.stored = True
+            except OSError as e:
+                self.emit("toast", {"message": "Couldn't save the project: " + (e.strerror or "disk error")})
+                return
+            live = set(p["clips"])
+            self.clips = {c: v for c, v in self.clips.items() if c in live}
+            self.cache = {k: c for k, c in self.cache.items() if c in live}
+        self.send_list()
+
+    def _open(self, p: dict, stored: bool):
+        with self.lock:
+            self.project, self.stored = p, stored
+            self.clips, self.cache = {}, {}
+            for cid, m in p["clips"].items():
+                try:
+                    with open(projects.clip_path(p["id"], cid), "rb") as f:
+                        f.seek(44)                     # our own WAV header (audio.write_wav)
+                        self.clips[cid] = f.read()
+                except OSError:
+                    continue
+                self.cache[(m["text"], m["style"])] = cid
+            p["clips"] = {c: m for c, m in p["clips"].items() if c in self.clips}
+            self.take = [c if c in self.clips else 0 for c in p["take"]]
+            self.next_id = max(p["clips"], default=0) + 1
+        self.emit("project", self._state())
+        if any(self.take):
+            self._publish({"quiet": True, "open": True}, save=False)
+        else:
+            self.emit("take-none", {})
+        self.send_list()
+
+    def start(self):
+        """At launch: the newest project, or a new empty one."""
+        items = projects.listing()
+        p = projects.load(items[0]["id"]) if items else None
+        self._open(p or projects.blank(self.cfg.get("mood", "")), bool(p))
+
+    def _guard(self) -> bool:
+        if self.busy:
+            self.emit("toast", {"message": "Wait until Harry finishes, then switch projects"})
+        return not self.busy
+
+    def update(self, name, mood, paras):
+        """The page changed the name, mood or script: save it."""
+        if not self.project:
+            return
+        paras = [str(t or "").strip()[:5000] for t in (paras if isinstance(paras, list) else [])][:200] or [""]
+        self.project["name"] = str(name or "").strip()[:120]
+        self.project["mood"] = str(mood or "").strip()[:500]
+        if not self.busy:
+            self.project["paras"] = paras
+        self.store()
+        self.emit("saved", {"id": self.project["id"]})
+
+    def open_project(self, pid):
+        if not self._guard() or not isinstance(pid, str):
+            return
+        if self.project and pid == self.project["id"]:
+            return
+        try:
+            p = projects.load(pid)
+        except ValueError:
+            p = None
+        if not p:
+            self.emit("toast", {"message": "That project couldn't be opened"})
+            self.send_list()
+            return
+        self.store()
+        self._open(p, True)
+
+    def new_project(self):
+        if not self._guard():
+            return
+        self.store()
+        self._open(projects.blank(self.cfg.get("mood", "")), False)
+
+    # ---------- export
+    def export(self, fmt: str):
+        if fmt not in ("MP3", "WAV"):
+            return
+        if not any(self.take):
+            self.emit("export-failed", {"message": "Generate first, then export"})
+            return
+        self._run("export-failed", {}, self._export, fmt, list(self.take), self.project["name"])
+
+    def _export(self, fmt, take, name):
+        dest_dir = Path(self.cfg.get("folder") or default_folder())
+        pcm, _ = audio.join([self.clips.get(c, b"") for c in take])
+        try:
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            base, ext = projects.slug(name), fmt.lower()
+            dest = dest_dir / f"{base}.{ext}"
+            n = 2
+            while dest.exists():
+                dest, n = dest_dir / f"{base}-{n}.{ext}", n + 1
+            if fmt == "WAV":
+                audio.write_wav(dest, pcm)
+            else:
+                ffmpeg = shutil.which("ffmpeg")
+                if not ffmpeg:
+                    raise RuntimeError("MP3 export needs ffmpeg. Install it, or export WAV")
+                with tempfile.TemporaryDirectory(prefix="harry-") as td:
+                    src = Path(td) / "take.wav"
+                    audio.write_wav(src, pcm)
+                    part = dest.with_name(dest.name + ".part")
+                    r = subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(src),
+                                        "-codec:a", "libmp3lame", "-b:a", "192k", "-f", "mp3", str(part)],
+                                       capture_output=True, timeout=300)
+                    if r.returncode != 0 or not part.exists():
+                        part.unlink(missing_ok=True)
+                        raise RuntimeError("ffmpeg couldn't make the MP3")
+                    part.replace(dest)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+            msg = str(e) if isinstance(e, RuntimeError) else "Couldn't save to that folder: " + (getattr(e, "strerror", "") or str(e))
+            self._send("export-failed", {"message": msg})
+            return
+        missing = sum(1 for i, c in enumerate(take) if not c and i < len(self.project["paras"]) and self.project["paras"][i].strip())
+        self._send("exported", {"file": dest.name, "folder": tilde(dest.parent), "path": str(dest),
+                                "secs": round(audio.seconds(pcm), 1), "missing": missing})
+
     def cleanup(self):
         for f in CACHE_DIR.glob(f"take-{os.getpid()}-*.wav"):
             f.unlink(missing_ok=True)
+
+
+def default_folder() -> str:
+    try:
+        vids = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_VIDEOS)
+    except (AttributeError, TypeError):
+        vids = None
+    return str(Path(vids or Path.home() / "Videos") / "Voiceovers")
+
+
+def tilde(path) -> str:
+    p, home = str(path), str(Path.home())
+    return "~" + p[len(home):] if p == home or p.startswith(home + "/") else p

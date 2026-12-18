@@ -22,7 +22,7 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, Gtk, WebKit2  # noqa: E402
 
-from voice import Voice  # noqa: E402
+from voice import Voice, default_folder, tilde  # noqa: E402
 
 APP_ID = "harry"
 APP_NAME = "Harry — AI Voiceover Studio"
@@ -32,8 +32,9 @@ ICON = HERE / "assets" / "harry.svg"
 SAMPLE = HERE / "assets" / "harry-sample.ogg"
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "harry"
 CONFIG_FILE = CONFIG_DIR / "config.json"
-DEFAULT_CONFIG = {"theme": "dark"}
-SAVABLE = {"theme": {"dark", "light", "system"}}  # key -> allowed values
+CASUAL = "Say this casually and relaxed, like talking to a friend."
+DEFAULT_CONFIG = {"theme": "dark", "fmt": "MP3", "mood": CASUAL}
+SAVABLE = {"theme": {"dark", "light", "system"}, "fmt": {"MP3", "WAV"}}  # key -> allowed values
 
 EDGES = {
     "n": Gdk.WindowEdge.NORTH, "s": Gdk.WindowEdge.SOUTH,
@@ -54,6 +55,10 @@ def load_config() -> dict:
                 cfg[k] = data[k]
         if isinstance(data.get("key_added"), str) and len(data["key_added"]) == 10:
             cfg["key_added"] = data["key_added"]
+        if isinstance(data.get("mood"), str):
+            cfg["mood"] = data["mood"].strip()[:500]
+        if isinstance(data.get("folder"), str) and data["folder"].startswith("/"):
+            cfg["folder"] = data["folder"]
     except (OSError, ValueError):
         pass
     return cfg
@@ -158,6 +163,8 @@ class HarryWindow(Gtk.ApplicationWindow):
         ucm.add_script(WebKit2.UserScript(
             "window.HARRY_CFG = " + json.dumps({
                 "theme": self.cfg["theme"], "systemDark": self.system.dark,
+                "fmt": self.cfg["fmt"], "mood": self.cfg["mood"], "casual": CASUAL,
+                "folder": tilde(self.cfg.get("folder") or default_folder()),
                 "sampleUrl": SAMPLE.as_uri() if SAMPLE.exists() else "",
                 **self.voice.key_info()}) + ";",
             WebKit2.UserContentInjectedFrames.TOP_FRAME,
@@ -260,6 +267,9 @@ class HarryWindow(Gtk.ApplicationWindow):
             if key in SAVABLE and value in SAVABLE[key]:
                 self.cfg[key] = value
                 save_config(self.cfg)
+            elif key == "mood" and isinstance(value, str):
+                self.cfg["mood"] = value.strip()[:500] or CASUAL
+                save_config(self.cfg)
         elif cmd == "open":
             self.open_url(str(msg.get("url") or ""))
         # ---- Harry's voice
@@ -277,10 +287,34 @@ class HarryWindow(Gtk.ApplicationWindow):
             self.voice.generate(msg["paras"], msg.get("style"))
         elif cmd == "redo" and isinstance(msg.get("paras"), list):
             self.voice.redo(msg.get("i"), msg["paras"], msg.get("style"))
+        # ---- projects + export
+        elif cmd == "ready":
+            self.voice.start()
+        elif cmd == "save-project":
+            self.voice.update(msg.get("name"), msg.get("mood"), msg.get("paras"))
+        elif cmd == "open-project":
+            self.voice.open_project(msg.get("id"))
+        elif cmd == "new-project":
+            self.voice.new_project()
+        elif cmd == "export":
+            self.voice.export(str(msg.get("fmt") or ""))
+        elif cmd == "choose-folder":
+            self.choose_folder()
         elif cmd == "retake":
             self.voice.retake(msg.get("ids"))
         elif cmd == "check-net":
             self.voice.check_net(announce=bool(msg.get("announce")))
+
+    def choose_folder(self) -> None:
+        dlg = Gtk.FileChooserNative.new("Save voiceovers to", self, Gtk.FileChooserAction.SELECT_FOLDER,
+                                        "Choose", "Cancel")
+        cur = Path(self.cfg.get("folder") or default_folder())
+        dlg.set_current_folder(str(cur if cur.is_dir() else Path.home()))
+        if dlg.run() == Gtk.ResponseType.ACCEPT and dlg.get_filename():
+            self.cfg["folder"] = dlg.get_filename()
+            save_config(self.cfg)
+            self.emit("folder", {"folder": tilde(self.cfg["folder"])})
+        dlg.destroy()
 
     def begin_drag(self, edge):
         seat = Gdk.Display.get_default().get_default_seat()
@@ -309,7 +343,9 @@ class HarryWindow(Gtk.ApplicationWindow):
 
 class HarryApp(Gtk.Application):
     def __init__(self):
-        super().__init__(application_id="io.local.harry", flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        test = "".join(c for c in os.environ.get("HARRY_TEST_ID", "") if c.isalnum())[:20]
+        super().__init__(application_id="io.local.harry" + (".test" + test if test else ""),
+                         flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.win = None
 
     def do_command_line(self, cmdline):
