@@ -4,12 +4,21 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APPS="$HOME/.local/share/applications"
-ICONS="$HOME/.local/share/icons/hicolor/scalable/apps"
+HICOLOR="$HOME/.local/share/icons/hicolor"
+# The menu entry is named after the app id (io.local.harry) so Cinnamon matches
+# Harry's window to it and shows Harry's icon in the panel, not a gear.
+DESKTOP="$APPS/io.local.harry.desktop"
 
 python3 "$HERE/tools/build_ui.py"
-mkdir -p "$APPS" "$ICONS"
-cp "$HERE/assets/harry.svg" "$ICONS/harry.svg"
-cat > "$APPS/harry.desktop" <<DESK
+mkdir -p "$APPS" "$HICOLOR/scalable/apps"
+cp "$HERE/assets/harry.svg" "$HICOLOR/scalable/apps/harry.svg"
+for png in "$HERE"/assets/icons/harry-*.png; do        # fixed sizes for the panel
+  size="$(basename "$png" .png)"; size="${size#harry-}"
+  mkdir -p "$HICOLOR/${size}x${size}/apps"
+  cp "$png" "$HICOLOR/${size}x${size}/apps/harry.png"
+done
+rm -f "$APPS/harry.desktop"                            # the old name (before v0.4)
+cat > "$DESKTOP" <<DESK
 [Desktop Entry]
 Type=Application
 Name=Harry
@@ -24,5 +33,6 @@ StartupWMClass=harry
 StartupNotify=true
 DESK
 update-desktop-database "$APPS" >/dev/null 2>&1 || true
-gtk-update-icon-cache -q "$HOME/.local/share/icons/hicolor" >/dev/null 2>&1 || true
+touch "$HICOLOR"
+gtk-update-icon-cache -q -f -t "$HICOLOR" >/dev/null 2>&1 || true
 echo "Harry installed. Find it in the menu as \"Harry\"."

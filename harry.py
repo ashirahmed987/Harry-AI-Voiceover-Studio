@@ -146,7 +146,10 @@ class HarryWindow(Gtk.ApplicationWindow):
         self.set_size_request(1100, 700)
         self.set_position(Gtk.WindowPosition.CENTER)
         self.set_decorated(False)          # the design draws its own titlebar
-        if ICON.exists():
+        # the installed theme icon "harry" (all sizes), with the SVG as a fallback
+        if Gtk.IconTheme.get_default().has_icon(APP_ID):
+            self.set_icon_name(APP_ID)
+        elif ICON.exists():
             self.set_icon_from_file(str(ICON))
         self.maxed = False
         self.normal_size = (1280, 800)     # size to go back to after maximise
@@ -389,7 +392,7 @@ class HarryApp(Gtk.Application):
 
 
 def main() -> int:
-    GLib.set_prgname(APP_ID)               # matches StartupWMClass in harry.desktop
+    GLib.set_prgname(APP_ID)               # WM_CLASS instance "harry" = StartupWMClass
     GLib.set_application_name("Harry")
     Gdk.set_program_class("Harry")         # WM_CLASS "harry", "Harry"
     if not UI.exists():
