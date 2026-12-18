@@ -66,7 +66,7 @@ const folderLabels=[$('.folder span'),...$$('.settings .row .l span')].filter(e=
 function setFolder(f){folderLabels.forEach(e=>e.textContent=f)}
 function setFmt(f){S.fmt=f;$$('[data-fmt]').forEach(b=>b.classList.toggle('on',b.dataset.fmt===f));$('[data-exp-l]').textContent='Export '+f;
   $$('[data-segs] button').forEach(b=>b.classList.toggle('on',b.textContent.trim()===f));fileName()}
-function fileName(){const n=$('.head input').value.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,60).replace(/-+$/,'')||'voiceover';
+function fileName(){const n=$('.head input').value.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,60).replace(/-+$/,'')||'voiceover';
   const e=$$('.settings .row .l span span').find(x=>/\.(mp3|wav)$/.test(x.textContent));if(e)e.textContent=n+'.'+S.fmt.toLowerCase()}
 function setDur(p,html){p.querySelector('[data-dur]').innerHTML=html}
 
@@ -100,13 +100,13 @@ function generate(){if(S.busy)return toast('Harry is still recording…');
   if(!S.hasKey){toast('Add your Gemini key first');return view('welcome');}
   if(!texts().some(Boolean)){toast('Write something for Harry to say first');return;}
   if(tooLong())return;
-  stopSample();stop();setBusy(true,'Harry is recording…');post({cmd:'generate',paras:texts(),style:mood()});}
+  stopSample();stop();saveNow();setBusy(true,'Harry is recording…');post({cmd:'generate',paras:texts(),style:mood()});}
 function regen(p){if(S.busy)return toast('Harry is still recording…');
   if(S.offline){toast('No internet. Can\'t redo this paragraph right now');return;}
   if(!S.hasKey){toast('Add your Gemini key first');return view('welcome');}
   if(!paraText(p))return toast('This paragraph is empty');
   if(paraText(p).length>MAXCH)return toast('This paragraph is too long (max 5,000 characters). Split it',4200);
-  stopSample();stop();setBusy(true,'Redoing paragraph '+(+p.dataset.i+1)+'…');post({cmd:'redo',i:+p.dataset.i,paras:texts(),style:mood()});}
+  stopSample();stop();saveNow();setBusy(true,'Redoing paragraph '+(+p.dataset.i+1)+'…');post({cmd:'redo',i:+p.dataset.i,paras:texts(),style:mood()});}
 
 /* ---------- delete a paragraph ---------- */
 // bins are off while Harry is recording (Generate or Redo: the whole script is locked then) and while playing

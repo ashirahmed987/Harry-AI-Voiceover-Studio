@@ -205,6 +205,8 @@ class Voice:
         if not any(paras):
             self.emit("gen-failed", {"kind": "empty", "message": "Write something for Harry to say first"})
             return
+        if not self.busy and self.project:
+            self.project["paras"], self.project["mood"] = list(paras), style
         self._run("gen-failed", {}, self._generate, paras, style)
 
     def _generate(self, paras, style):
@@ -251,6 +253,8 @@ class Voice:
         if not (isinstance(i, int) and 0 <= i < len(paras) and paras[i]):
             self.emit("gen-failed", {"kind": "empty", "message": "This paragraph is empty"})
             return
+        if not self.busy and self.project:
+            self.project["paras"] = list(paras)
         self._run("gen-failed", {"i": i, "redo": True}, self._redo, i, paras, str(style or "").strip()[:500])
 
     def _redo(self, i, paras, style):
@@ -271,6 +275,7 @@ class Voice:
     def _keep(self, pcm: bytes, text: str, style: str) -> int:
         with self.lock:
             cid, self.next_id = self.next_id, self.next_id + 1
+            self.project["next_id"] = self.next_id
             self.clips[cid] = pcm
             self.project["clips"][cid] = {"text": text, "style": style, "secs": round(audio.seconds(pcm), 3)}
         audio.write_wav(projects.clip_path(self.project["id"], cid), pcm)
@@ -316,16 +321,19 @@ class Voice:
         cur = self.project["id"] if self.project else ""
         self.emit("projects", {"items": items, "current": cur})
 
-    def store(self):
-        """Write the open project (once it has a name or some text)."""
+    def store(self, prune=False):
+        """Write the open project (once it has a name or some text).
+        prune=True when leaving it: drop clips nothing uses any more."""
         p = self.project
         if not p or not (self.stored or p["name"].strip() or any(t.strip() for t in p["paras"]) or any(self.take)):
             return
         with self.lock:
+            if len(self.take) > len(p["paras"]):      # never cut clips the take uses
+                p["paras"] = p["paras"] + [""] * (len(self.take) - len(p["paras"]))
             p["take"] = (list(self.take) + [0] * len(p["paras"]))[:len(p["paras"])]
             p["updated"] = time.time()
             try:
-                projects.save(p)
+                projects.save(p, prune=prune)
                 self.stored = True
             except OSError as e:
                 self.emit("toast", {"message": "Couldn't save the project: " + (e.strerror or "disk error")})
@@ -349,7 +357,7 @@ class Voice:
                 self.cache[(m["text"], m["style"])] = cid
             p["clips"] = {c: m for c, m in p["clips"].items() if c in self.clips}
             self.take = [c if c in self.clips else 0 for c in p["take"]]
-            self.next_id = max(p["clips"], default=0) + 1
+            self.next_id = max(p.get("next_id", 1), max(p["clips"], default=0) + 1)
         self.emit("project", self._state())
         if any(self.take):
             self._publish({"quiet": True, "open": True}, save=False)
@@ -393,13 +401,13 @@ class Voice:
             self.emit("toast", {"message": "That project couldn't be opened"})
             self.send_list()
             return
-        self.store()
+        self.store(prune=True)
         self._open(p, True)
 
     def new_project(self):
         if not self._guard():
             return
-        self.store()
+        self.store(prune=True)
         self._open(projects.blank(self.cfg.get("mood", "")), False)
 
     # ---------- export
@@ -432,7 +440,7 @@ class Voice:
                     audio.write_wav(src, pcm)
                     part = dest.with_name(dest.name + ".part")
                     r = subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(src),
-                                        "-codec:a", "libmp3lame", "-b:a", "192k", "-f", "mp3", str(part)],
+                                        "-ar", "44100", "-codec:a", "libmp3lame", "-b:a", "192k", "-f", "mp3", str(part)],
                                        capture_output=True, timeout=300)
                     if r.returncode != 0 or not part.exists():
                         part.unlink(missing_ok=True)
@@ -442,7 +450,7 @@ class Voice:
             msg = str(e) if isinstance(e, RuntimeError) else "Couldn't save to that folder: " + (getattr(e, "strerror", "") or str(e))
             self._send("export-failed", {"message": msg})
             return
-        missing = sum(1 for i, c in enumerate(take) if not c and i < len(self.project["paras"]) and self.project["paras"][i].strip())
+        missing = sum(1 for i, t in enumerate(self.project["paras"]) if t.strip() and not (i < len(take) and take[i]))
         self._send("exported", {"file": dest.name, "folder": tilde(dest.parent), "path": str(dest),
                                 "secs": round(audio.seconds(pcm), 1), "missing": missing})
 

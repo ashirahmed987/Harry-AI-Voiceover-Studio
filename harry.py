@@ -154,6 +154,8 @@ class HarryWindow(Gtk.ApplicationWindow):
         self.connect("configure-event", self.on_configure)
         self.system = SystemTheme(self.on_system_theme)
         self.voice = Voice(self.emit, self.cfg, lambda: save_config(self.cfg))
+        self.closing = False
+        self.connect("delete-event", self.on_delete)
         self.connect("destroy", lambda *a: self.voice.cleanup())
 
         ucm = WebKit2.UserContentManager()
@@ -300,6 +302,8 @@ class HarryWindow(Gtk.ApplicationWindow):
             self.voice.export(str(msg.get("fmt") or ""))
         elif cmd == "choose-folder":
             self.choose_folder()
+        elif cmd == "close-ready":
+            self.finish_close()
         elif cmd == "retake":
             self.voice.retake(msg.get("ids"))
         elif cmd == "check-net":
@@ -315,6 +319,24 @@ class HarryWindow(Gtk.ApplicationWindow):
             save_config(self.cfg)
             self.emit("folder", {"folder": tilde(self.cfg["folder"])})
         dlg.destroy()
+
+    def on_delete(self, *_a):
+        """Closing: let the page send its last unsaved edit, then save and close."""
+        if self.closing:
+            return False
+        self.closing = True
+        self.js("try{window.saveNow&&saveNow()}catch(e){}"
+                "window.webkit.messageHandlers.harry.postMessage(JSON.stringify({cmd:'close-ready'}))")
+        GLib.timeout_add(1500, self.finish_close)      # in case the page doesn't answer
+        return True
+
+    def finish_close(self):
+        if self.get_window() is not None:
+            try:
+                self.voice.store(prune=True)
+            finally:
+                self.destroy()
+        return False
 
     def begin_drag(self, edge):
         seat = Gdk.Display.get_default().get_default_seat()

@@ -12,6 +12,7 @@ import os
 import re
 import secrets
 import time
+import unicodedata
 from pathlib import Path
 
 from audio import GAP
@@ -61,6 +62,8 @@ def clean(data: dict, pid: str) -> dict:
         "paras": paras,
         "take": take + [0] * (len(paras) - len(take)),
         "clips": clips,
+        "next_id": max(int(data.get("next_id", 0) or 0) if str(data.get("next_id", "")).isdigit() else 0,
+                       max(clips, default=0) + 1),
     }
 
 
@@ -69,23 +72,28 @@ def load(pid: str):
     return clean(data, pid) if data else None
 
 
-def save(p: dict) -> None:
+def save(p: dict, prune: bool = False) -> None:
+    """Write project.json. With prune, clips that neither the take nor any
+    paragraph's current text uses are dropped (only when leaving the project,
+    so an Undo can still bring a deleted paragraph's audio back)."""
     d = folder(p["id"])
     d.mkdir(parents=True, exist_ok=True)
-    keep = set(c for c in p["take"] if c)
-    keep |= {cid for cid, m in p["clips"].items() if m["text"] in p["paras"]}
-    clips = {cid: m for cid, m in p["clips"].items() if cid in keep}
-    p["clips"] = clips
+    if prune:
+        keep = set(c for c in p["take"] if c)
+        keep |= {cid for cid, m in p["clips"].items() if m["text"] in p["paras"]}
+        p["clips"] = {cid: m for cid, m in p["clips"].items() if cid in keep}
+    clips = p["clips"]
+    keep = set(clips)
     used = [clips[c]["secs"] for c in p["take"] if c in clips]
     total = sum(used) + GAP * max(0, len(used) - 1)       # same as the joined take
-    out = {"version": 1, "name": p["name"], "mood": p["mood"], "created": p["created"],
+    out = {"version": 1, "next_id": int(p.get("next_id", 1)), "name": p["name"], "mood": p["mood"], "created": p["created"],
            "updated": p["updated"], "paras": p["paras"], "take": p["take"], "total": round(total, 2),
            "clips": {str(k): v for k, v in clips.items()}}
     tmp = d / "project.json.tmp"
     tmp.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(d / "project.json")
     cdir = d / "clips"
-    if cdir.is_dir():
+    if prune and cdir.is_dir():
         for f in cdir.glob("*.wav"):
             if f.stem.isdigit() and int(f.stem) not in keep:
                 f.unlink(missing_ok=True)
@@ -117,5 +125,6 @@ def blank(mood: str) -> dict:
 
 
 def slug(name: str) -> str:
-    s = re.sub(r"[^a-z0-9]+", "-", (name or "").lower()).strip("-")[:60].strip("-")
+    ascii_name = unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode()
+    s = re.sub(r"[^a-z0-9]+", "-", ascii_name.lower()).strip("-")[:60].strip("-")
     return s or "voiceover"
