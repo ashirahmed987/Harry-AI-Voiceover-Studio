@@ -46,30 +46,37 @@ function paint(){const tot=total()||1,p=S.t/tot,n=Math.round(p*BARS);$$('[data-w
   // which paragraph is playing + word highlight
   let acc=0,idx=-1,frac=0;S.durs.forEach((d,i)=>{if(idx<0&&d>0&&S.t<acc+d){idx=i;frac=(S.t-acc)/d}acc+=d});
   $$('.para').forEach((p,i)=>{const on=S.playing&&i===idx;if(on&&!p.classList.contains('playing')){p.classList.add('playing');const tx=p.querySelector('[data-tx]');tx.dataset.raw=tx.innerText;tx.contentEditable='false';tx.innerHTML=tx.innerText.split(/(\s+)/).map(w=>/\s+/.test(w)?w:`<span class="w">${esc(w)}</span>`).join('')}
-    if(!on&&p.classList.contains('playing')){p.classList.remove('playing');const tx=p.querySelector('[data-tx]');tx.textContent=tx.dataset.raw||tx.innerText;tx.contentEditable='true'}
+    if(!on&&p.classList.contains('playing')){p.classList.remove('playing');const tx=p.querySelector('[data-tx]');tx.textContent=tx.dataset.raw||tx.innerText;tx.contentEditable=S.busy?'false':'true'}
     if(on){const ws=p.querySelectorAll('.w'),k=Math.floor(frac*ws.length);ws.forEach((w,j)=>w.classList.toggle('said',j<=k))}});}
 function marks(){const tot=total()||1;let acc=0;const out=[];S.durs.slice(0,-1).forEach(d=>{acc+=d;if(d>0&&acc<tot-.05)out.push(`<b style="left:${acc/tot*100}%"></b>`)});$('[data-marks]').innerHTML=out.join('')}
 
 /* ---------- generate + redo (real Gemini, via harry.py) ---------- */
 function genNote(){const n=texts().filter(Boolean).length;$('[data-gen-note]').textContent=S.offline?'Needs internet · reconnect to generate':
   !S.hasKey?'Add your Gemini key in Settings first':'Uses your Gemini key · '+n+' paragraph'+(n===1?'':'s')}
-function setBusy(on,label){S.busy=on;const b=$('[data-gen]');b.disabled=on||S.offline;$('[data-orb]').classList.toggle('talk',on||S.playing);
+function lockScript(on){$$('[data-tx]').forEach(tx=>{if(!tx.closest('.playing'))tx.contentEditable=on?'false':'true'});
+  const a=$('[data-add]');if(a)a.disabled=on;$('[data-script]').classList.toggle('locked',on);}
+function setBusy(on,label){S.busy=on;lockScript(on);const b=$('[data-gen]');b.disabled=on||S.offline;$('[data-orb]').classList.toggle('talk',on||S.playing);
   $('[data-gen-l]').textContent=label||(S.gen?'Generate again':'Generate voiceover');if(!on)$('[data-gbar]').style.width='0';}
+const MAXCH=5000,MAXP=200;
+function tooLong(){const t=texts();if(t.filter(Boolean).length>MAXP){toast('That\'s more than '+MAXP+' paragraphs. Split it into two projects',4200);return true}
+  const i=t.findIndex(x=>x.length>MAXCH);if(i>=0){toast('Paragraph '+(i+1)+' is too long ('+t[i].length.toLocaleString('en')+' characters, max 5,000). Split it',4200);return true}return false}
 function generate(){if(S.busy)return toast('Harry is still recording…');
   if(S.offline){toast('No internet. Harry needs a connection to make audio');return;}
   if(!S.hasKey){toast('Add your Gemini key first');return view('welcome');}
   if(!texts().some(Boolean)){toast('Write something for Harry to say first');return;}
-  stop();setBusy(true,'Harry is recording…');post({cmd:'generate',paras:texts(),style:mood()});}
+  if(tooLong())return;
+  stopSample();stop();setBusy(true,'Harry is recording…');post({cmd:'generate',paras:texts(),style:mood()});}
 function regen(p){if(S.busy)return toast('Harry is still recording…');
   if(S.offline){toast('No internet. Can\'t redo this paragraph right now');return;}
   if(!S.hasKey){toast('Add your Gemini key first');return view('welcome');}
   if(!paraText(p))return toast('This paragraph is empty');
-  stop();setBusy(true,'Redoing paragraph '+(+p.dataset.i+1)+'…');post({cmd:'redo',i:+p.dataset.i,paras:texts(),style:mood()});}
+  if(paraText(p).length>MAXCH)return toast('This paragraph is too long (max 5,000 characters). Split it',4200);
+  stopSample();stop();setBusy(true,'Redoing paragraph '+(+p.dataset.i+1)+'…');post({cmd:'redo',i:+p.dataset.i,paras:texts(),style:mood()});}
 
 /* ---------- playback (real audio) ---------- */
 let raf;
 function tick(){if(!S.audio)return;S.t=S.audio.currentTime;paint();raf=requestAnimationFrame(tick)}
-function play(){if(!S.gen||!S.audio){toast(S.busy?'Harry is still recording…':'Generate first, then press play');return}
+function play(){stopSample();if(!S.gen||!S.audio){toast(S.busy?'Harry is still recording…':'Generate first, then press play');return}
   if(S.t>=total()-.05)S.t=0;S.audio.currentTime=S.t;S.audio.playbackRate=S.speed;
   S.audio.play().then(()=>{S.playing=true;$('[data-play]').classList.add('on');$('[data-orb]').classList.add('talk');
     $('[data-ico]').innerHTML='<rect x="6" y="4.5" width="4" height="15" rx="1.2"/><rect x="14" y="4.5" width="4" height="15" rx="1.2"/>';
@@ -86,12 +93,13 @@ function loadTake(d){const was=S.playing;stop();
   if(was)play();}
 
 /* Hear Harry: the reference clip from AI Studio */
-let sample;
+let sample,sampleOrb;
+function stopSample(){if(sample){sample.pause();sample=null}if(sampleOrb){if(sampleOrb!==$('[data-orb]')||!(S.playing||S.busy))sampleOrb.classList.remove('talk');sampleOrb=null}}
 function hear(orb){if(!CFG.sampleUrl)return toast('“Hey, it\'s Harry. Let\'s make something good.”');
-  if(sample&&!sample.paused){sample.pause();orb.classList.remove('talk');return}
-  stop();sample=new Audio(CFG.sampleUrl);orb.classList.add('talk');
-  sample.addEventListener('ended',()=>orb.classList.remove('talk'));
-  sample.play().catch(()=>{orb.classList.remove('talk');toast('Couldn\'t play the sample')});}
+  const same=sample&&sampleOrb===orb;stopSample();if(same)return;
+  stop();const a=new Audio(CFG.sampleUrl);sample=a;sampleOrb=orb;orb.classList.add('talk');
+  a.addEventListener('ended',()=>{if(sample===a)stopSample()});
+  a.play().catch(()=>{if(sample===a)stopSample();toast('Couldn\'t play the sample')});}
 
 /* ---------- internet ---------- */
 function setOffline(off){S.offline=off;W.classList.toggle('offline',off);$('[data-net-l]').textContent=off?'Offline':'Online';
@@ -107,10 +115,12 @@ window.harryEvent=(ev,d)=>{const paras=$$('.para');
     if(d.state==='done'){p.classList.add('done');setDur(p,`<i class="ok"></i>${fmt(d.dur)}`)}
     if(d.state==='error'){p.classList.remove('done');setDur(p,'failed')}
     if(d.progress!=null)$('[data-gbar]').style.width=(d.progress*100)+'%';return}
-  if(ev==='take'){setBusy(false);loadTake(d);
+  if(ev==='take'){loadTake(d);setBusy(false);   // after loadTake, so the button reads "Generate again"
+    if(d.failed&&d.failed.length)return;   // the gen-failed message follows
     if(d.redo!=null)toast('Paragraph '+(d.redo+1)+' redone · rest kept');
     else toast('Voiceover ready · '+fmt(d.total)+(d.kept&&d.made?' · '+d.made+' new, '+d.kept+' kept':''));return}
-  if(ev==='gen-failed'){setBusy(false);$$('.para.busy').forEach(p=>p.classList.remove('busy'));toast(d.message,4200);
+  if(ev==='gen-failed'){setBusy(false);$$('.para.busy').forEach(p=>p.classList.remove('busy'));
+    toast(d.what?d.what+(d.partial?' (the rest is ready to play)':'')+'. '+d.message:d.message,5200);
     if(d.kind==='badkey')setTimeout(()=>view('settings'),900);return}
   if(ev==='key-saved'){Object.assign(S,{hasKey:true,keyLast4:d.keyLast4,keyAdded:d.keyAdded});keyStat();genNote();
     if(d.where==='welcome'){const cn=$('[data-connect]');cn.textContent='Connect';cn.disabled=false;
@@ -143,7 +153,7 @@ document.addEventListener('click',e=>{const t=e.target;
   if(t.closest('[data-export]'))return toast('Export comes in the next update');
   if(t.closest('[data-sample]'))return hear($('[data-orb]'));
   if(t.closest('[data-speed]')){S.speed=S.speed===1?1.25:S.speed===1.25?1.5:S.speed===1.5?.75:1;if(S.audio)S.audio.playbackRate=S.speed;
-    t.closest('[data-speed]').textContent=S.speed.toFixed(S.speed%1?2:1).replace(/0$/,'')+'×';return}
+    t.closest('[data-speed]').textContent={1:'1.0',1.25:'1.25',1.5:'1.5',.75:'0.75'}[S.speed]+'×';return}
   if(t.closest('[data-net]'))return post({cmd:'check-net',announce:true});
   if(t.closest('[data-theme-t]')){const l=document.documentElement.dataset.theme==='dark';setTheme(l?'light':'dark');return}
   if(t.closest('[data-add]')){const n=$$('.para').length;t.closest('[data-add]').insertAdjacentHTML('beforebegin',paraHTML(n,''));const tx=$$('[data-tx]').pop();tx.focus();count();return}
@@ -161,11 +171,11 @@ render();buildWave();paint();
 
 /* ===== views: settings + first launch ===== */
 function view(v){W.classList.remove('v-settings','v-welcome');if(v)W.classList.add('v-'+v);history.replaceState(null,'',v?'#'+v:'#');
-  if(v)stop();
+  stopSample();if(v)stop();
   $('[data-wintitle]').textContent=v==='settings'?'Settings — Harry':v==='welcome'?'Harry — AI Voiceover Studio':($('.head input').value||'Untitled')+' — Harry';}
 function setTheme(t){const real=t==='system'?(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'):t;document.documentElement.dataset.theme=real;$('[data-theme-l]').textContent=real==='light'?'Light mode':'Dark mode';
   $$('[data-th]').forEach(b=>b.classList.toggle('on',b.dataset.th===t));}
-function keyStat(){const k=$('.keystat');if(!k)return;const b=k.querySelector('div>b'),s=k.querySelector('div>span');
+function keyStat(){const k=$('.keystat');if(!k)return;const b=k.querySelector(':scope>div:not(.r)>b'),s=k.querySelector(':scope>div:not(.r)>span');
   const d=S.keyAdded?new Date(S.keyAdded+'T12:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'}):'';
   if(S.hasKey){b.textContent='Connected';s.innerHTML='Key ending ••••&nbsp;'+esc(S.keyLast4)+(d?' · added '+esc(d):'')}
   else{b.textContent='No key';s.textContent=CFG.keyringOk===false?'The system keyring isn\'t available':'Paste a key below to connect Harry'}
@@ -177,6 +187,7 @@ document.addEventListener('click',e=>{const t=e.target;
   const sg=t.closest('[data-segs] button');if(sg){sg.parentNode.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b===sg));return toast('New exports default to '+sg.textContent);}
   const ey=t.closest('[data-eye]');if(ey){e.preventDefault();const i=ey.parentNode.querySelector('input');i.type=i.type==='password'?'text':'password';return;}
   const ps=t.closest('[data-paste]');if(ps)return post({cmd:'paste',target:'settings'});
+  if(S.busy&&t.closest('[data-save-key],[data-test-key],[data-remove-key],[data-connect]'))return toast('Wait until Harry finishes recording');
   const sk=t.closest('[data-save-key]');if(sk){const v=$('[data-key-in]').value.trim();if(!v)return toast('Paste a key first');
     if(S.offline)return toast('No internet. Can\'t check the key right now');sk.disabled=true;sk.textContent='Checking…';post({cmd:'connect',key:v,where:'settings'});return;}
   const tk=t.closest('[data-test-key]');if(tk){if(S.offline)return toast('No internet. Can\'t test the key right now');tk.classList.add('busy');tk.disabled=true;post({cmd:'test-key'});return;}

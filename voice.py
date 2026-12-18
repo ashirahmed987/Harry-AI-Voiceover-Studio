@@ -18,6 +18,7 @@ from gemini import Gemini, GeminiError, list_tts_models
 
 CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "harry"
 HOST = "generativelanguage.googleapis.com"
+FATAL = {"badkey", "offline", "quota", "nomodel"}   # stop the job: the rest would fail too
 
 MESSAGES = {
     "offline": "No internet. Harry needs a connection to make audio",
@@ -69,9 +70,10 @@ class Voice:
             self._set_online(False)
         self._send(event, {"kind": kind, "message": MESSAGES.get(kind, MESSAGES["error"]), **(extra or {})})
 
-    def _run(self, target, *args):
+    def _run(self, event, data, target, *args):
         if self.busy:
-            self.emit("toast", {"message": "Harry is still working on the last job"})
+            self.emit(event, {"kind": "busy", "message": "Harry is still working on the last job. Try again in a moment",
+                              "ok": False, **data})
             return
         self.busy = True
 
@@ -108,7 +110,7 @@ class Voice:
         if not key:
             self.emit("key-failed", {"where": where, "kind": "empty", "message": "Paste your key first"})
             return
-        self._run(self._connect, key, where)
+        self._run("key-failed", {"where": where}, self._connect, key, where)
 
     def _connect(self, key, where):
         try:
@@ -130,7 +132,7 @@ class Voice:
         if not self.key:
             self.emit("key-tested", {"ok": False, "kind": "badkey", "message": "No key saved yet"})
             return
-        self._run(self._test)
+        self._run("key-tested", {}, self._test)
 
     def _test(self):
         t = time.monotonic()
@@ -145,6 +147,10 @@ class Voice:
         self._send("key-tested", {"ok": True, "secs": round(time.monotonic() - t, 1)})
 
     def remove_key(self):
+        if self.busy:
+            self.emit("key-removed", {"ok": False, "kind": "busy",
+                                      "message": "Wait until Harry finishes recording, then remove the key"})
+            return
         try:
             keystore.remove()
         except keystore.KeyStoreError as e:
@@ -190,7 +196,7 @@ class Voice:
         if not any(paras):
             self.emit("gen-failed", {"kind": "empty", "message": "Write something for Harry to say first"})
             return
-        self._run(self._generate, paras, style)
+        self._run("gen-failed", {}, self._generate, paras, style)
 
     def _generate(self, paras, style):
         todo = [i for i, t in enumerate(paras) if t and (t, style) not in self.cache]
@@ -198,22 +204,35 @@ class Voice:
         if fresh:                                   # nothing changed: a new take of everything
             todo = [i for i, t in enumerate(paras) if t]
         self._send("gen-start", {"todo": todo})
-        done = 0
-        for i in todo:
+        done, failed, error = 0, [], None
+        for n, i in enumerate(todo):
             self._send("para", {"i": i, "state": "busy"})
             try:
                 pcm = self._speak(paras[i], style)
             except GeminiError as e:
                 self._send("para", {"i": i, "state": "error"})
-                self._fail("gen-failed", e, {"i": i, "made": done})
-                return
+                failed.append(i)
+                error = e
+                if e.kind in FATAL:           # every other paragraph would fail the same way
+                    for j in todo[n + 1:]:
+                        self._send("para", {"i": j, "state": "error"})
+                    failed += todo[n + 1:]
+                    break
+                continue
             self.cache[(paras[i], style)] = pcm
             done += 1
             self._set_online(True)
             self._send("para", {"i": i, "state": "done", "dur": round(audio.seconds(pcm), 2),
-                                "progress": done / len(todo)})
-        self.take = [self.cache.get((t, style), b"") if t else b"" for t in paras]
-        self._publish({"made": done, "kept": sum(1 for t in paras if t) - done, "fresh": fresh})
+                                "progress": (n + 1) / len(todo)})
+        take = [self.cache.get((t, style), b"") if t else b"" for t in paras]
+        if any(take):
+            self.take = take
+            self._publish({"made": done, "kept": sum(1 for c in take if c) - done, "fresh": fresh,
+                           "failed": failed})
+        if error is not None:
+            nums = ", ".join(str(i + 1) for i in failed)
+            what = (f"Paragraph {nums} wasn't made" if len(failed) == 1 else f"Paragraphs {nums} weren't made")
+            self._fail("gen-failed", error, {"failed": failed, "partial": any(take), "what": what})
 
     def redo(self, i: int, paras: list, style: str):
         if not self.key:
@@ -223,7 +242,7 @@ class Voice:
         if not (isinstance(i, int) and 0 <= i < len(paras) and paras[i]):
             self.emit("gen-failed", {"kind": "empty", "message": "This paragraph is empty"})
             return
-        self._run(self._redo, i, paras, str(style or "").strip()[:500])
+        self._run("gen-failed", {"i": i, "redo": True}, self._redo, i, paras, str(style or "").strip()[:500])
 
     def _redo(self, i, paras, style):
         self._send("para", {"i": i, "state": "busy"})
