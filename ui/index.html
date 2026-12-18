@@ -14,6 +14,7 @@
   Desktop window 1280 × 800 (Linux Mint). Black + minimal: white is the only "accent".
   Colour is used only for meaning: green = online / ready, red = no internet.
   Demo: type in the script, pick a mood, Generate, play, regenerate a paragraph, MP3/WAV,
+  delete a paragraph (bin → "Paragraph deleted · Undo" toast; Backspace in an empty paragraph joins the one above),
   toggle light/dark (sun/moon), click the "Online" pill to see the no-internet state.
 -->
 <style>
@@ -119,6 +120,9 @@ body{min-height:100vh;display:flex;align-items:center;justify-content:center;pad
 .mini{height:28px;padding:0 9px;border-radius:8px;border:1px solid var(--line2);font-size:12px;color:var(--t2);display:flex;align-items:center;gap:6px;background:var(--bg)}
 .mini:hover{color:var(--t);border-color:var(--t3)}
 .mini svg{width:13px;height:13px}
+/* delete (bin): same pill as play; icon only. No red: colour is reserved for online/offline */
+.mini:disabled,.mini:disabled:hover{opacity:.35;cursor:not-allowed;color:var(--t2);border-color:var(--line2)}
+.para.out{opacity:0;transform:translateY(-4px);transition:opacity .16s,transform .16s}
 .para.busy .tx{background:linear-gradient(90deg,var(--t2) 0%,var(--t) 20%,var(--t2) 40%) 0 0/250% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:shim 1.4s linear infinite}
 @keyframes shim{to{background-position:-250% 0}}
 .para.busy .regen svg{animation:spin .8s linear infinite}
@@ -199,6 +203,10 @@ body{min-height:100vh;display:flex;align-items:center;justify-content:center;pad
 
 .toast{position:absolute;left:50%;bottom:96px;transform:translate(-50%,8px);background:var(--btn);color:var(--inv);font-size:12.5px;font-weight:600;height:36px;padding:0 14px;border-radius:100px;display:flex;align-items:center;gap:8px;opacity:0;transition:.2s;pointer-events:none;white-space:nowrap;z-index:5}
 .toast.show{opacity:1;transform:translate(-50%,0)}
+.toast.act{pointer-events:auto;padding-right:6px}
+.toast .undo{height:26px;padding:0 10px;border-radius:100px;font-size:12.5px;font-weight:700;color:var(--inv);text-decoration:underline;text-underline-offset:3px}
+.toast .undo:hover{background:color-mix(in srgb,var(--inv) 12%,transparent)}
+.toast .undo:focus-visible{outline-color:var(--inv)}
 
 /* ================= SETTINGS (view inside the window) ================= */
 .settings{display:none;grid-column:2/4;overflow-y:auto;min-height:0;scrollbar-width:thin;scrollbar-color:var(--line2) transparent}

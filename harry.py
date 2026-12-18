@@ -277,6 +277,8 @@ class HarryWindow(Gtk.ApplicationWindow):
             self.voice.generate(msg["paras"], msg.get("style"))
         elif cmd == "redo" and isinstance(msg.get("paras"), list):
             self.voice.redo(msg.get("i"), msg["paras"], msg.get("style"))
+        elif cmd == "retake":
+            self.voice.retake(msg.get("ids"))
         elif cmd == "check-net":
             self.voice.check_net(announce=bool(msg.get("announce")))
 

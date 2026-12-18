@@ -39,8 +39,10 @@ class Voice:
         self.models = []                 # TTS models this key can use, best first
         self.lock = threading.Lock()
         self.busy = False
-        self.cache = {}                  # (text, style) -> pcm
-        self.take = []                   # pcm per paragraph in the playable take
+        self.clips = {}                  # clip id -> pcm (every clip made this session)
+        self.cache = {}                  # (text, style) -> clip id
+        self.take = []                   # clip id per paragraph in the playable take (0 = none)
+        self.next_id = 1
         self.take_n = 0
         self.online = True
         try:
@@ -219,12 +221,12 @@ class Voice:
                     failed += todo[n + 1:]
                     break
                 continue
-            self.cache[(paras[i], style)] = pcm
+            self.cache[(paras[i], style)] = self._keep(pcm)
             done += 1
             self._set_online(True)
             self._send("para", {"i": i, "state": "done", "dur": round(audio.seconds(pcm), 2),
                                 "progress": (n + 1) / len(todo)})
-        take = [self.cache.get((t, style), b"") if t else b"" for t in paras]
+        take = [self.cache.get((t, style), 0) if t else 0 for t in paras]
         if any(take):
             self.take = take
             self._publish({"made": done, "kept": sum(1 for c in take if c) - done, "fresh": fresh,
@@ -252,22 +254,37 @@ class Voice:
             self._send("para", {"i": i, "state": "error"})
             self._fail("gen-failed", e, {"i": i, "redo": True})
             return
-        self.cache[(paras[i], style)] = pcm
-        take = (self.take + [b""] * len(paras))[:len(paras)]
-        take[i] = pcm
+        cid = self.cache[(paras[i], style)] = self._keep(pcm)
+        take = (self.take + [0] * len(paras))[:len(paras)]
+        take[i] = cid
         self.take = take
         self._send("para", {"i": i, "state": "done", "dur": round(audio.seconds(pcm), 2)})
         self._publish({"redo": i})
 
+    def _keep(self, pcm: bytes) -> int:
+        cid, self.next_id = self.next_id, self.next_id + 1
+        self.clips[cid] = pcm
+        return cid
+
+    def retake(self, ids):
+        """The page deleted or restored paragraphs: rebuild the take in this order."""
+        if self.busy or not isinstance(ids, list) or len(ids) > 200:
+            return
+        ids = [i if isinstance(i, int) and i in self.clips else 0 for i in ids]
+        self.take = ids
+        if any(ids):
+            self._publish({"quiet": True})
+
     def _publish(self, info: dict):
-        pcm, durs = audio.join(self.take)
+        pcm, durs = audio.join([self.clips.get(c, b"") for c in self.take])
         self.take_n += 1
         path = CACHE_DIR / f"take-{os.getpid()}-{self.take_n}.wav"
         audio.write_wav(path, pcm)
         prev = CACHE_DIR / f"take-{os.getpid()}-{self.take_n - 1}.wav"
         prev.unlink(missing_ok=True)
         self._send("take", {"url": path.as_uri(), "durs": [round(d, 3) for d in durs],
-                            "peaks": audio.peaks(pcm), "total": round(audio.seconds(pcm), 3), **info})
+                            "peaks": audio.peaks(pcm), "total": round(audio.seconds(pcm), 3),
+                            "ids": list(self.take), **info})
 
     def cleanup(self):
         for f in CACHE_DIR.glob(f"take-{os.getpid()}-*.wav"):

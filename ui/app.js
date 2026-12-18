@@ -6,8 +6,12 @@
 const $=(q,r=document)=>r.querySelector(q), $$=(q,r=document)=>[...r.querySelectorAll(q)];
 const CFG=window.HARRY_CFG||{};
 const post=(o)=>{try{window.webkit.messageHandlers.harry.postMessage(JSON.stringify(o))}catch(e){}};
-let tt;function toast(m,ms){const t=$('#toast');t.textContent=m;t.classList.add('show');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('show'),ms||2600)}
-const S={gen:false,busy:false,playing:false,t:0,speed:1,fmt:'MP3',offline:false,durs:[],total:0,audio:null,
+let tt,undoFn=null;function toast(m,ms){undoFn=null;const t=$('#toast');t.classList.remove('act');t.textContent=m;t.classList.add('show');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('show'),ms||2600)}
+// toast with an Undo button: stays 6 s, Ctrl+Z (outside the text) also undoes
+function toastUndo(m,fn){const t=$('#toast');t.innerHTML='';t.append(m);const b=document.createElement('button');b.className='undo';b.dataset.undo='';b.textContent='Undo';t.append(b);
+  t.classList.add('show','act');undoFn=fn;clearTimeout(tt);tt=setTimeout(()=>{t.classList.remove('show','act');undoFn=null},6000)}
+function runUndo(){const f=undoFn;undoFn=null;$('#toast').classList.remove('show','act');clearTimeout(tt);if(f)f()}
+const S={gen:false,busy:false,ids:[],playing:false,t:0,speed:1,fmt:'MP3',offline:false,durs:[],total:0,audio:null,
   hasKey:!!CFG.hasKey,keyLast4:CFG.keyLast4||'',keyAdded:CFG.keyAdded||''};
 const START=[
   "Okay so, real talk. You've been editing videos the hard way, and I've been there too.",
@@ -26,7 +30,8 @@ function paraHTML(i,txt){return `<div class="para" data-i="${i}">
   <div class="tx" contenteditable="true" spellcheck="false" data-tx>${esc(txt)}</div>
   <div class="side-act"><span class="dur" data-dur>—</span>
     <div class="acts"><button class="mini" data-pp aria-label="Play paragraph"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15c0 .8.9 1.3 1.6.9l12-7.5c.6-.4.6-1.4 0-1.8l-12-7.5C7.9 3.2 7 3.7 7 4.5z"/></svg></button>
-    <button class="mini regen" data-regen><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 4v5h-5"/></svg>Redo</button></div></div></div>`}
+    <button class="mini regen" data-regen><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 4v5h-5"/></svg>Redo</button>
+    <button class="mini del" data-del aria-label="Delete paragraph" title="Delete paragraph"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5h16M9 6.5V4.8c0-.7.6-1.3 1.3-1.3h3.4c.7 0 1.3.6 1.3 1.3v1.7M6.2 6.5l.9 12.8c.1.9.8 1.7 1.8 1.7h6.2c1 0 1.7-.8 1.8-1.7l.9-12.8M10 11v6M14 11v6"/></svg></button></div></div></div>`}
 function render(){const sc=$('[data-script]');sc.innerHTML=START.map((t,i)=>paraHTML(i,t)).join('')+`<button class="addp" data-add><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>Add paragraph</button>`;count();}
 function paraText(p){const tx=p.querySelector('[data-tx]');return (p.classList.contains('playing')?(tx.dataset.raw||tx.innerText):tx.innerText).replace(/\s+/g,' ').trim()}
 function texts(){return $$('.para').map(paraText)}
@@ -55,7 +60,7 @@ function genNote(){const n=texts().filter(Boolean).length;$('[data-gen-note]').t
   !S.hasKey?'Add your Gemini key in Settings first':'Uses your Gemini key · '+n+' paragraph'+(n===1?'':'s')}
 function lockScript(on){$$('[data-tx]').forEach(tx=>{if(!tx.closest('.playing'))tx.contentEditable=on?'false':'true'});
   const a=$('[data-add]');if(a)a.disabled=on;$('[data-script]').classList.toggle('locked',on);}
-function setBusy(on,label){S.busy=on;lockScript(on);const b=$('[data-gen]');b.disabled=on||S.offline;$('[data-orb]').classList.toggle('talk',on||S.playing);
+function setBusy(on,label){S.busy=on;if(on&&undoFn){undoFn=null;$('#toast').classList.remove('show','act')}lockScript(on);lockDel();const b=$('[data-gen]');b.disabled=on||S.offline;$('[data-orb]').classList.toggle('talk',on||S.playing);
   $('[data-gen-l]').textContent=label||(S.gen?'Generate again':'Generate voiceover');if(!on)$('[data-gbar]').style.width='0';}
 const MAXCH=5000,MAXP=200;
 function tooLong(){const t=texts();if(t.filter(Boolean).length>MAXP){toast('That\'s more than '+MAXP+' paragraphs. Split it into two projects',4200);return true}
@@ -73,6 +78,34 @@ function regen(p){if(S.busy)return toast('Harry is still recording…');
   if(paraText(p).length>MAXCH)return toast('This paragraph is too long (max 5,000 characters). Split it',4200);
   stopSample();stop();setBusy(true,'Redoing paragraph '+(+p.dataset.i+1)+'…');post({cmd:'redo',i:+p.dataset.i,paras:texts(),style:mood()});}
 
+/* ---------- delete a paragraph ---------- */
+// bins are off while Harry is recording (Generate or Redo: the whole script is locked then) and while playing
+function lockDel(){$$('.para').forEach(p=>{const b=p.querySelector('[data-del]');if(!b)return;const off=S.busy||S.playing;b.disabled=off;
+  b.title=off?(S.playing?'Pause to delete':'Wait for Harry to finish'):'Delete paragraph'})}
+// numbers 01, 02… and data-i follow the order on screen
+function renumber(){$$('.para').forEach((p,i)=>{p.dataset.i=i;p.querySelector('.n').textContent=String(i+1).padStart(2,'0')})}
+// the take follows S.ids: harry.py joins the remaining clips again
+function noAudio(){S.gen=false;S.t=0;S.durs=[];S.total=0;S.ids=[];if(S.audio){S.audio.pause();S.audio.src='';S.audio=null}
+  $('[data-wave]').classList.add('empty');buildWave();$('[data-marks]').innerHTML='';$('[data-tot]').textContent='0:00';$('[data-export]').disabled=true;paint()}
+function syncAudio(){post({cmd:'retake',ids:S.ids});if(!S.ids.some(Boolean))noAudio()}
+function caretEnd(el){el.focus();const r=document.createRange();r.selectNodeContents(el);r.collapse(false);const s=getSelection();s.removeAllRanges();s.addRange(r)}
+function delPara(p,how){if(S.busy||S.playing)return;
+  const all=$$('.para'),i=all.indexOf(p),snap={html:p.outerHTML,i,ids:S.ids.slice(),t:S.t};
+  let timer;const restore=()=>{if(S.busy)return toast('Wait for Harry to finish');
+      if(p.isConnected&&all.length>1){clearTimeout(timer);p.classList.remove('out');return toast('Paragraph '+(snap.i+1)+' kept')}
+      const now=$$('.para');if(all.length===1){now[0].outerHTML=snap.html}
+      else{const ref=now[snap.i]||$('[data-add]');ref.insertAdjacentHTML('beforebegin',snap.html)}
+      S.ids=snap.ids;S.t=snap.t;renumber();syncAudio();lockDel();count();toast('Paragraph '+(snap.i+1)+' is back');};
+  if(all.length===1){ // last one left: empty it, never take it away, so there's always somewhere to type
+    const tx=p.querySelector('[data-tx]');if(!paraText(p))return toast('Nothing to delete');
+    tx.textContent='';p.classList.remove('done');p.querySelector('[data-dur]').textContent='—';noAudio();post({cmd:'retake',ids:[]});count();tx.focus();
+    return toastUndo('Paragraph cleared',restore);}
+  const go=()=>{if(!p.isConnected)return;p.parentNode.removeChild(p);if(S.ids.length>i){S.ids.splice(i,1);syncAudio()}renumber();lockDel();count();
+    if(how==='key')caretEnd(all[i-1].querySelector('[data-tx]'));
+    else{const next=$$('.para')[Math.min(i,all.length-2)];next.querySelector('[data-del]').focus()}};
+  if(how==='key'){go();return toastUndo('Paragraph deleted',restore)}
+  p.classList.add('out');timer=setTimeout(go,160);toastUndo('Paragraph '+(i+1)+' deleted',restore);}
+
 /* ---------- playback (real audio) ---------- */
 let raf;
 function tick(){if(!S.audio)return;S.t=S.audio.currentTime;paint();raf=requestAnimationFrame(tick)}
@@ -80,15 +113,15 @@ function play(){stopSample();if(!S.gen||!S.audio){toast(S.busy?'Harry is still r
   if(S.t>=total()-.05)S.t=0;S.audio.currentTime=S.t;S.audio.playbackRate=S.speed;
   S.audio.play().then(()=>{S.playing=true;$('[data-play]').classList.add('on');$('[data-orb]').classList.add('talk');
     $('[data-ico]').innerHTML='<rect x="6" y="4.5" width="4" height="15" rx="1.2"/><rect x="14" y="4.5" width="4" height="15" rx="1.2"/>';
-    cancelAnimationFrame(raf);raf=requestAnimationFrame(tick)}).catch(()=>toast('Couldn\'t play the audio'));}
-function stop(){S.playing=false;cancelAnimationFrame(raf);if(S.audio&&!S.audio.paused)S.audio.pause();$('[data-play]').classList.remove('on');if(!S.busy)$('[data-orb]').classList.remove('talk');
+    cancelAnimationFrame(raf);raf=requestAnimationFrame(tick);lockDel()}).catch(()=>toast('Couldn\'t play the audio'));}
+function stop(){S.playing=false;cancelAnimationFrame(raf);lockDel();if(S.audio&&!S.audio.paused)S.audio.pause();$('[data-play]').classList.remove('on');if(!S.busy)$('[data-orb]').classList.remove('talk');
   $('[data-ico]').innerHTML='<path d="M7 4.5v15c0 .8.9 1.3 1.6.9l12-7.5c.6-.4.6-1.4 0-1.8l-12-7.5C7.9 3.2 7 3.7 7 4.5z"/>';paint()}
 function seek(t){S.t=Math.max(0,Math.min(total(),t));if(S.audio)S.audio.currentTime=S.t;paint()}
-function loadTake(d){const was=S.playing;stop();
+function loadTake(d){const was=S.playing,keepT=d.quiet?S.t:0;stop();
   if(S.audio){S.audio.removeAttribute('src');S.audio.load()}
   const a=new Audio(d.url);a.preload='auto';a.preservesPitch=true;a.playbackRate=S.speed;
   a.addEventListener('ended',()=>{stop();S.t=0;paint()});
-  S.audio=a;S.gen=true;S.durs=d.durs;S.total=d.total;S.t=0;
+  S.audio=a;S.gen=true;S.ids=d.ids||[];S.durs=d.durs;S.total=d.total;S.t=Math.min(keepT,S.total);a.currentTime=S.t;
   $('[data-tot]').textContent=fmt(S.total);$('[data-wave]').classList.remove('empty');buildWave(d.peaks);marks();paint();$('[data-export]').disabled=false;
   if(was)play();}
 
@@ -115,6 +148,7 @@ window.harryEvent=(ev,d)=>{const paras=$$('.para');
     if(d.state==='done'){p.classList.add('done');setDur(p,`<i class="ok"></i>${fmt(d.dur)}`)}
     if(d.state==='error'){p.classList.remove('done');setDur(p,'failed')}
     if(d.progress!=null)$('[data-gbar]').style.width=(d.progress*100)+'%';return}
+  if(ev==='take'&&d.quiet){loadTake(d);return}
   if(ev==='take'){loadTake(d);setBusy(false);   // after loadTake, so the button reads "Generate again"
     if(d.failed&&d.failed.length)return;   // the gen-failed message follows
     if(d.redo!=null)toast('Paragraph '+(d.redo+1)+' redone · rest kept');
@@ -145,6 +179,8 @@ document.addEventListener('click',e=>{const t=e.target;
   if(t.closest('[data-gen]'))return generate();
   if(t.closest('[data-play]'))return S.playing?stop():play();
   const rg=t.closest('[data-regen]');if(rg)return regen(rg.closest('.para'));
+  const dl=t.closest('[data-del]');if(dl)return delPara(dl.closest('.para'),'click');
+  if(t.closest('[data-undo]'))return runUndo();
   const pp=t.closest('[data-pp]');if(pp){if(!S.gen)return toast('Generate first, then press play');const i=+pp.closest('.para').dataset.i;
     if(!(S.durs[i]>0))return toast('This paragraph has no audio yet. Press Generate');seek(S.durs.slice(0,i).reduce((a,b)=>a+b,0)+.01);if(!S.playing)play();return}
   const wv=t.closest('[data-wave]');if(wv&&S.gen){const r=wv.getBoundingClientRect();seek((e.clientX-r.left)/r.width*total());return}
@@ -156,7 +192,7 @@ document.addEventListener('click',e=>{const t=e.target;
     t.closest('[data-speed]').textContent={1:'1.0',1.25:'1.25',1.5:'1.5',.75:'0.75'}[S.speed]+'×';return}
   if(t.closest('[data-net]'))return post({cmd:'check-net',announce:true});
   if(t.closest('[data-theme-t]')){const l=document.documentElement.dataset.theme==='dark';setTheme(l?'light':'dark');return}
-  if(t.closest('[data-add]')){const n=$$('.para').length;t.closest('[data-add]').insertAdjacentHTML('beforebegin',paraHTML(n,''));const tx=$$('[data-tx]').pop();tx.focus();count();return}
+  if(t.closest('[data-add]')){const n=$$('.para').length;t.closest('[data-add]').insertAdjacentHTML('beforebegin',paraHTML(n,''));const tx=$$('[data-tx]').pop();tx.focus();lockDel();count();return}
   if(t.closest('[data-new]'))return toast('Projects come in the next update');
   const ts=t.closest('[data-toast]');if(ts)return toast(ts.dataset.toast);
 });
@@ -165,9 +201,13 @@ document.addEventListener('input',e=>{if(e.target.closest('[data-tx]')){const p=
 /* paste plain text only into the script */
 document.addEventListener('paste',e=>{const tx=e.target.closest&&e.target.closest('[data-tx]');if(!tx)return;e.preventDefault();
   document.execCommand('insertText',false,(e.clipboardData.getData('text/plain')||'').replace(/\r/g,''));});
-document.addEventListener('keydown',e=>{if(e.ctrlKey&&e.key==='Enter'){e.preventDefault();if(!W.classList.contains('v-settings')&&!W.classList.contains('v-welcome'))generate()}
+document.addEventListener('keydown',e=>{const tx=e.target.closest&&e.target.closest('[data-tx]');
+  if(tx&&e.key==='Backspace'&&!e.ctrlKey&&!e.altKey&&!tx.innerText.replace(/\n/g,'').trim()){const p=tx.closest('.para');if($$('.para').indexOf(p)>0&&!S.busy&&!S.playing){e.preventDefault();delPara(p,'key')}}
+  // Ctrl+Z outside the text box undoes the last delete (inside the text box it stays normal text undo)
+  if(e.ctrlKey&&e.key.toLowerCase()==='z'&&undoFn&&!e.target.closest('[contenteditable],textarea,input')){e.preventDefault();runUndo()}
+  if(e.ctrlKey&&e.key==='Enter'){e.preventDefault();if(!W.classList.contains('v-settings')&&!W.classList.contains('v-welcome'))generate()}
   if(e.code==='Space'&&!e.target.closest('[contenteditable],textarea,input,button')&&!W.classList.contains('v-settings')&&!W.classList.contains('v-welcome')){e.preventDefault();S.playing?stop():play()}});
-render();buildWave();paint();
+render();buildWave();paint();lockDel();
 
 /* ===== views: settings + first launch ===== */
 function view(v){W.classList.remove('v-settings','v-welcome');if(v)W.classList.add('v-'+v);history.replaceState(null,'',v?'#'+v:'#');
