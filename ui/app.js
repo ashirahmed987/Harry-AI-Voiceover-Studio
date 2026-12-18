@@ -159,10 +159,17 @@ function exportBusy(on){const b=$('[data-export]');b.disabled=on||!S.gen;b.class
 
 /* Hear Harry: the reference clip from AI Studio */
 let sample,sampleOrb;
-function stopSample(){if(sample){sample.pause();sample=null}if(sampleOrb){if(sampleOrb!==$('[data-orb]')||!(S.playing||S.busy))sampleOrb.classList.remove('talk');sampleOrb=null}}
-function hear(orb){if(!CFG.sampleUrl)return toast('“Hey, it\'s Harry. Let\'s make something good.”');
-  const same=sample&&sampleOrb===orb;stopSample();if(same)return;
-  stop();const a=new Audio(CFG.sampleUrl);sample=a;sampleOrb=orb;orb.classList.add('talk');
+function stopSample(){introWait=null;if(sample){sample.pause();sample=null}if(sampleOrb){if(sampleOrb!==$('[data-orb]')||!(S.playing||S.busy))sampleOrb.classList.remove('talk');sampleOrb=null}}
+/* Hear Harry: Harry introduces himself (made once with your key, then kept);
+   without a key yet it plays his AI Studio sample */
+let introWait=null;
+function hear(orb){const where=orb===$('[data-bigorb]')?'big':'panel';
+  const same=(sample&&sampleOrb===orb)||introWait===where;stopSample();introWait=null;if(same)return;
+  stop();orb.classList.add('talk');sampleOrb=orb;introWait=where;post({cmd:'intro',where});}
+function playIntro(d){if(introWait!==d.where)return;introWait=null;const orb=$(d.where==='big'?'[data-bigorb]':'[data-orb]');
+  const url=d.url||CFG.sampleUrl;if(!url){stopSample();return toast('“Hey, it\'s Harry. Let\'s make something good.”')}
+  if(S.playing||S.busy){stopSample();return}
+  const a=new Audio(url);sample=a;sampleOrb=orb;orb.classList.add('talk');
   a.addEventListener('ended',()=>{if(sample===a)stopSample()});
   a.play().catch(()=>{if(sample===a)stopSample();toast('Couldn\'t play the sample')});}
 
@@ -203,6 +210,8 @@ window.harryEvent=(ev,d)=>{const paras=$$('.para');
     return toast(d.ok?'Key works ✓ Harry answered in '+d.secs+' s':d.kind==='badkey'?'That key isn\'t working any more. Paste a new one below':d.message,4200)}
   if(ev==='key-removed'){if(!d.ok)return toast(d.message,4200);Object.assign(S,{hasKey:false,keyLast4:'',keyAdded:''});keyStat();genNote();
     toast('Key removed');return setTimeout(()=>view('welcome'),500)}
+  if(ev==='intro')return playIntro(d);
+  if(ev==='intro-making'){if(introWait===d.where)toast('Harry is warming up…');return}
   if(ev==='project')return openProject(d);
   if(ev==='take-none'){noAudio();return}
   if(ev==='projects'){S.list=d.items||[];if(d.current)S.pid=d.current;return drawList()}

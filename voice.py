@@ -23,6 +23,11 @@ from gemini import Gemini, GeminiError, list_tts_models
 
 CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "harry"
 HOST = "generativelanguage.googleapis.com"
+INTRO = ("Hey, I'm Harry. Paste your script, and I'll read it out like I'm talking to a friend: "
+         "relaxed, natural, never robotic. Want more energy, or something calm for a story? "
+         "Just tell me the mood. Don't like a line? Redo just that one. "
+         "Then export it as an MP3 or WAV, ready for your videos. Let's make something good.")
+INTRO_STYLE = "Say this casually and relaxed, like talking to a friend."
 FATAL = {"badkey", "offline", "quota", "nomodel"}   # stop the job: the rest would fail too
 
 MESSAGES = {
@@ -409,6 +414,37 @@ class Voice:
             return
         self.store(prune=True)
         self._open(projects.blank(self.cfg.get("mood", "")), False)
+
+    # ---------- Hear Harry: his intro, made once with the user's key and kept
+    def intro_path(self) -> Path:
+        import hashlib
+        h = hashlib.sha1((INTRO + "|" + INTRO_STYLE).encode()).hexdigest()[:10]
+        return projects.DATA_DIR / f"intro-{h}.wav"
+
+    def intro(self, where: str):
+        path = self.intro_path()
+        if path.is_file():
+            self.emit("intro", {"where": where, "url": path.as_uri()})
+        elif not self.key or not self.online or self.busy:
+            self.emit("intro", {"where": where, "url": ""})        # the page plays the AI Studio sample
+        else:
+            self._run("intro", {"where": where, "url": ""}, self._intro, where, path)
+
+    def _intro(self, where, path):
+        self._send("intro-making", {"where": where})
+        try:
+            pcm = self._speak(INTRO, INTRO_STYLE)
+            audio.write_wav(path, pcm)
+        except (GeminiError, OSError) as e:
+            if isinstance(e, GeminiError) and e.kind == "offline":
+                self._set_online(False)
+            self._send("intro", {"where": where, "url": ""})
+            return
+        for old in projects.DATA_DIR.glob("intro-*.wav"):     # an older intro text
+            if old != path:
+                old.unlink(missing_ok=True)
+        self._set_online(True)
+        self._send("intro", {"where": where, "url": path.as_uri()})
 
     # ---------- export
     def export(self, fmt: str):

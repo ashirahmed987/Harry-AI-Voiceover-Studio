@@ -302,6 +302,8 @@ class HarryWindow(Gtk.ApplicationWindow):
             self.voice.export(str(msg.get("fmt") or ""))
         elif cmd == "choose-folder":
             self.choose_folder()
+        elif cmd == "intro":
+            self.voice.intro("big" if msg.get("where") == "big" else "panel")
         elif cmd == "close-ready":
             self.finish_close()
         elif cmd == "retake":
