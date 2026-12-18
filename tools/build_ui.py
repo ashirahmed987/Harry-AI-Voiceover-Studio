@@ -52,6 +52,9 @@ def main() -> None:
     start = h.index('<link href="https://fonts.googleapis.com/css2?family=Geist')
     end = h.index(">", start) + 1
     h = h[:start] + FONT_FACE + h[end:]
+    # version in the Settings footer, from the VERSION file (0.x until launch, then 1.0)
+    version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    h = rep(h, "Harry — AI Voiceover Studio 1.0 · voice: Harry", f"Harry — AI Voiceover Studio v{version} · voice: Harry")
     # title
     h = rep(h, "<title>Harry — AI Voiceover Studio · Design</title>", "<title>Harry — AI Voiceover Studio</title>")
     # window fills the native window
