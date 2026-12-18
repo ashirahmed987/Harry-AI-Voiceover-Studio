@@ -49,6 +49,7 @@ class Voice:
         self.models = []                 # TTS models this key can use, best first
         self.lock = threading.Lock()
         self.busy = False
+        self.intro_busy = False          # Hear Harry's intro is being made (own thread)
         self.clips = {}                  # clip id -> pcm (clips of the open project)
         self.cache = {}                  # (text, style) -> clip id
         self.take = []                   # clip id per paragraph in the playable take (0 = none)
@@ -425,26 +426,47 @@ class Voice:
         path = self.intro_path()
         if path.is_file():
             self.emit("intro", {"where": where, "url": path.as_uri()})
-        elif not self.key or not self.online or self.busy:
+        elif not self.key or not self.online or self.intro_busy:
             self.emit("intro", {"where": where, "url": ""})        # the page plays the AI Studio sample
         else:
-            self._run("intro", {"where": where, "url": ""}, self._intro, where, path)
+            # its own thread and Gemini client: never holds up Generate, Redo or the key buttons
+            self.intro_busy = True
+            threading.Thread(target=self._intro, args=(where, path, self.key, list(self.models)),
+                             daemon=True).start()
 
-    def _intro(self, where, path):
+    def _intro(self, where, path, key, models):
         self._send("intro-making", {"where": where})
         try:
-            pcm = self._speak(INTRO, INTRO_STYLE)
+            pcm = self._intro_speak(key, models)
             audio.write_wav(path, pcm)
         except (GeminiError, OSError) as e:
             if isinstance(e, GeminiError) and e.kind == "offline":
                 self._set_online(False)
             self._send("intro", {"where": where, "url": ""})
             return
+        finally:
+            self.intro_busy = False
         for old in projects.DATA_DIR.glob("intro-*.wav"):     # an older intro text
             if old != path:
                 old.unlink(missing_ok=True)
         self._set_online(True)
         self._send("intro", {"where": where, "url": path.as_uri()})
+
+    @staticmethod
+    def _intro_speak(key, models):
+        g = Gemini()
+        models = models or list_tts_models(key)
+        if not models:
+            raise GeminiError("nomodel")
+        last = None
+        for m in models:                      # next model if this one is gone or out of quota
+            try:
+                return g.speak(key, m, INTRO, INTRO_STYLE)
+            except GeminiError as e:
+                if e.kind not in ("quota", "notfound"):
+                    raise
+                last = e
+        raise last
 
     # ---------- export
     def export(self, fmt: str):
