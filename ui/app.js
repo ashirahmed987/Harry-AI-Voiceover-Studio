@@ -1,6 +1,6 @@
 /* Harry — the app's page logic.
    Based on Iris's design script (design/voiceover-main.html); the demo parts are
-   replaced with the real thing: the Gemini key, generating paragraphs, Redo,
+   replaced with the real thing: the API key, generating paragraphs, Redo,
    real playback, the waveform, the internet state, projects (autosaved),
    search, export and the default settings. */
 const $=(q,r=document)=>r.querySelector(q), $$=(q,r=document)=>[...r.querySelectorAll(q)];
@@ -85,9 +85,9 @@ function paint(){const tot=total()||1,p=S.t/tot,n=Math.round(p*BARS);$$('[data-w
     if(on){const ws=p.querySelectorAll('.w'),k=Math.floor(frac*ws.length);ws.forEach((w,j)=>w.classList.toggle('said',j<=k))}});}
 function marks(){const tot=total()||1;let acc=0;const out=[];S.durs.slice(0,-1).forEach(d=>{acc+=d;if(d>0&&acc<tot-.05)out.push(`<b style="left:${acc/tot*100}%"></b>`)});$('[data-marks]').innerHTML=out.join('')}
 
-/* ---------- generate + redo (real Gemini, via harry.py) ---------- */
+/* ---------- generate + redo (real voice, via harry.py) ---------- */
 function genNote(){const n=texts().filter(Boolean).length;$('[data-gen-note]').textContent=S.offline?'Needs internet · reconnect to generate':
-  !S.hasKey?'Add your Gemini key in Settings first':'Uses your Gemini key · '+n+' paragraph'+(n===1?'':'s')}
+  !S.hasKey?'Add your API key in Settings first':'Uses your API key · '+n+' paragraph'+(n===1?'':'s')}
 function lockScript(on){$$('[data-tx]').forEach(tx=>{if(!tx.closest('.playing'))tx.contentEditable=on?'false':'true'});
   const a=$('[data-add]');if(a)a.disabled=on;$('[data-script]').classList.toggle('locked',on);}
 function setBusy(on,label){S.busy=on;if(on&&undoFn){undoFn=null;$('#toast').classList.remove('show','act')}lockScript(on);lockDel();const b=$('[data-gen]');b.disabled=on||S.offline;$('[data-orb]').classList.toggle('talk',on||S.playing);
@@ -97,13 +97,13 @@ function tooLong(){const t=texts();if(t.filter(Boolean).length>MAXP){toast('That
   const i=t.findIndex(x=>x.length>MAXCH);if(i>=0){toast('Paragraph '+(i+1)+' is too long ('+t[i].length.toLocaleString('en')+' characters, max 5,000). Split it',4200);return true}return false}
 function generate(){if(S.busy)return toast('Harry is still recording…');
   if(S.offline){toast('No internet. Harry needs a connection to make audio');return;}
-  if(!S.hasKey){toast('Add your Gemini key first');return view('welcome');}
+  if(!S.hasKey){toast('Add your API key first');return view('welcome');}
   if(!texts().some(Boolean)){toast('Write something for Harry to say first');return;}
   if(tooLong())return;
   stopSample();stop();saveNow();setBusy(true,'Harry is recording…');post({cmd:'generate',paras:texts(),style:mood()});}
 function regen(p){if(S.busy)return toast('Harry is still recording…');
   if(S.offline){toast('No internet. Can\'t redo this paragraph right now');return;}
-  if(!S.hasKey){toast('Add your Gemini key first');return view('welcome');}
+  if(!S.hasKey){toast('Add your API key first');return view('welcome');}
   if(!paraText(p))return toast('This paragraph is empty');
   if(paraText(p).length>MAXCH)return toast('This paragraph is too long (max 5,000 characters). Split it',4200);
   stopSample();stop();saveNow();setBusy(true,'Redoing paragraph '+(+p.dataset.i+1)+'…');post({cmd:'redo',i:+p.dataset.i,paras:texts(),style:mood()});}
@@ -180,7 +180,7 @@ function setOffline(off){S.offline=off;W.classList.toggle('offline',off);$('[dat
 /* ---------- events from harry.py ---------- */
 window.harryEvent=(ev,d)=>{const paras=$$('.para');
   if(ev==='toast')return toast(d.message);
-  if(ev==='net'){const was=S.offline;setOffline(!d.online);if(d.announce)toast(d.online?'Online ✓ Gemini is reachable':'Still offline. Check your Wi-Fi');else if(was&&d.online)toast('Back online');return}
+  if(ev==='net'){const was=S.offline;setOffline(!d.online);if(d.announce)toast(d.online?'Online ✓ Harry is ready':'Still offline. Check your Wi-Fi');else if(was&&d.online)toast('Back online');return}
   if(ev==='gen-start'){d.todo.forEach(i=>{const p=paras[i];if(p){p.classList.remove('done');setDur(p,'—')}});return}
   if(ev==='para'){const p=paras[d.i];if(!p)return;p.classList.remove('busy');
     if(d.state==='busy')p.classList.add('busy');
@@ -298,7 +298,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.matches('[d
   if(e.key==='Enter'&&e.target.matches('[data-key-in]')){e.preventDefault();$('[data-save-key]').click()}});
 document.addEventListener('input',e=>{if(e.target.matches('[data-wkey]'))$('[data-werr]').classList.remove('show')});
 // keep connection text in sync with the online/offline state
-new MutationObserver(()=>{const off=W.classList.contains('offline');$('[data-conn-p]').textContent=off?'Offline':'Online';$('[data-conn-l]').textContent=off?'No internet. Harry can\'t make new audio until you reconnect.':'Gemini is reachable. Harry is ready.'}).observe(W,{attributes:true,attributeFilter:['class']});
+new MutationObserver(()=>{const off=W.classList.contains('offline');$('[data-conn-p]').textContent=off?'Offline':'Online';$('[data-conn-l]').textContent=off?'No internet. Harry can\'t make new audio until you reconnect.':'Harry is online and ready.'}).observe(W,{attributes:true,attributeFilter:['class']});
 keyStat();genNote();
 $('[data-def-mood]').value=CFG.mood||CASUAL;setFolder(CFG.folder||'~/Videos/Voiceovers');setFmt(S.fmt);
 if(location.hash==='#settings')view('settings');

@@ -1,6 +1,6 @@
 """Audio helpers: join paragraph clips, waveform bars, WAV files.
 
-Everything is 24 kHz, mono, 16-bit PCM, the format Gemini returns.
+Everything is 24 kHz, mono, 16-bit PCM, the format the voice service returns.
 """
 import array
 import wave

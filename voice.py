@@ -1,7 +1,7 @@
 """Harry's voice: key handling, generating paragraphs, the playable take,
 and the open project (projects.py) that the clips belong to.
 
-Gemini calls run on a worker thread; results go back to the UI on the GTK
+Voice calls run on a worker thread; results go back to the UI on the GTK
 main loop through `emit(event, data)`. The key stays in this object and the
 system keyring; it is never sent to the page, written to disk or logged.
 """
@@ -32,12 +32,12 @@ FATAL = {"badkey", "offline", "quota", "nomodel"}   # stop the job: the rest wou
 
 MESSAGES = {
     "offline": "No internet. Harry needs a connection to make audio",
-    "badkey": "Your Gemini key isn't working. Add a new one in Settings",
-    "quota": "Your Gemini key has hit its limit for now. Try again later",
-    "blocked": "Gemini wouldn't read that paragraph. Try rewording it",
-    "nomodel": "This key can't use Gemini's voice models",
+    "badkey": "Your API key isn't working. Add a new one in Settings",
+    "quota": "Your API key has hit its limit for now. Try again later",
+    "blocked": "Harry couldn't read that paragraph. Try rewording it",
+    "nomodel": "This key can't use Harry's voice",
     "keyring": "Couldn't use the system keyring to keep your key",
-    "error": "Gemini had a problem. Try again in a moment",
+    "error": "The voice service had a problem. Try again in a moment",
 }
 
 
@@ -204,7 +204,7 @@ class Voice:
 
     def generate(self, paras: list, style: str):
         if not self.key:
-            self.emit("gen-failed", {"kind": "badkey", "message": "Add your Gemini key first"})
+            self.emit("gen-failed", {"kind": "badkey", "message": "Add your API key first"})
             return
         paras = [str(p or "").strip()[:5000] for p in paras][:200]
         style = str(style or "").strip()[:500]
@@ -253,7 +253,7 @@ class Voice:
 
     def redo(self, i: int, paras: list, style: str):
         if not self.key:
-            self.emit("gen-failed", {"kind": "badkey", "message": "Add your Gemini key first"})
+            self.emit("gen-failed", {"kind": "badkey", "message": "Add your API key first"})
             return
         paras = [str(p or "").strip()[:5000] for p in paras][:200]
         if not (isinstance(i, int) and 0 <= i < len(paras) and paras[i]):
@@ -429,7 +429,7 @@ class Voice:
         elif not self.key or not self.online or self.intro_busy:
             self.emit("intro", {"where": where, "url": ""})        # the page plays the AI Studio sample
         else:
-            # its own thread and Gemini client: never holds up Generate, Redo or the key buttons
+            # its own thread and voice client: never holds up Generate, Redo or the key buttons
             self.intro_busy = True
             threading.Thread(target=self._intro, args=(where, path, self.key, list(self.models)),
                              daemon=True).start()

@@ -1,6 +1,6 @@
-"""Talks to Google Gemini for Harry's voice (text-to-speech).
+"""Talks to the voice service for Harry's voice (text-to-speech).
 
-Harry = Gemini prebuilt voice "Charon". Every call sends the key in the
+Harry = the prebuilt voice "Charon". Every call sends the key in the
 x-goog-api-key header (never in the URL), and nothing here logs or stores it.
 
 Two request styles are supported, because Google moved TTS to the newer
@@ -117,7 +117,7 @@ def _to_pcm(raw: bytes) -> bytes:
     if raw[:4] == b"RIFF":
         with wave.open(io.BytesIO(raw)) as w:
             if w.getframerate() != RATE or w.getnchannels() != 1 or w.getsampwidth() != 2:
-                raise GeminiError("error", "Unexpected audio format from Gemini")
+                raise GeminiError("error", "Unexpected audio format from the voice service")
             return w.readframes(w.getnframes())
     return raw  # headerless audio/l16 (24 kHz mono s16le)
 
@@ -170,14 +170,14 @@ class Gemini:
             hit = _find_audio(res)
             if not hit:
                 if _blocked(res):
-                    raise GeminiError("blocked", "Gemini wouldn't read this paragraph")
-                last = GeminiError("error", "Gemini sent no audio")
+                    raise GeminiError("blocked", "Harry couldn't read this paragraph")
+                last = GeminiError("error", "The voice service sent no audio")
                 if not self.api:
                     continue
                 raise last
             self.api = api
             pcm = _to_pcm(base64.b64decode(hit[0]))
             if len(pcm) < RATE // 10:
-                raise GeminiError("error", "Gemini sent an empty clip")
+                raise GeminiError("error", "The voice service sent an empty clip")
             return pcm
-        raise last or GeminiError("error", "Gemini sent no audio")
+        raise last or GeminiError("error", "The voice service sent no audio")

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Installs Harry for this user: builds the UI from Iris's design and adds the
-# launcher (menu entry + icon). Safe to run again after any change.
+# Installs Harry for this user: adds the launcher (menu entry + icon).
+# Safe to run again after any change.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APPS="$HOME/.local/share/applications"
@@ -9,7 +9,10 @@ HICOLOR="$HOME/.local/share/icons/hicolor"
 # Harry's window to it and shows Harry's icon in the panel, not a gear.
 DESKTOP="$APPS/io.local.harry.desktop"
 
-python3 "$HERE/tools/build_ui.py"
+# ui/index.html ships ready-built. Rebuild it only where the design source exists.
+if [ -f "$HOME/Desktop/Voiceover/design/voiceover-main.html" ]; then
+  python3 "$HERE/tools/build_ui.py"
+fi
 mkdir -p "$APPS" "$HICOLOR/scalable/apps"
 cp "$HERE/assets/harry.svg" "$HICOLOR/scalable/apps/harry.svg"
 for png in "$HERE"/assets/icons/harry-*.png; do        # fixed sizes for the panel

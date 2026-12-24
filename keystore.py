@@ -1,4 +1,4 @@
-"""The Gemini API key, kept in the system keyring (GNOME Keyring / libsecret).
+"""The API key, kept in the system keyring (GNOME Keyring / libsecret).
 
 The key is never written to config.json, logs or the repo. Only its last
 4 characters and the date it was added are shown in Settings.
@@ -28,7 +28,7 @@ def load() -> str:
 def save(key: str) -> None:
     try:
         ok = Secret.password_store_sync(SCHEMA, ATTRS, Secret.COLLECTION_DEFAULT,
-                                        "Harry — Gemini API key", key, None)
+                                        "Harry — API key", key, None)
     except GLib.Error as e:
         raise KeyStoreError(e.message) from None
     if not ok:

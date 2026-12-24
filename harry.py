@@ -7,7 +7,7 @@ message bridge ("harry"): window controls, dragging/resizing the frameless
 window, the window title, saved settings and opening links in the browser.
 
 Settings live in ~/.config/harry/config.json (theme etc.).
-The Gemini API key is NOT stored there: it lives in the system keyring
+The API key is NOT stored there: it lives in the system keyring
 (keystore.py) and never reaches the page, the disk or a log.
 """
 import json
