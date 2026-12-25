@@ -9,7 +9,6 @@ Paste a script, split it into paragraphs, pick a mood and press Generate. Redo a
 - Linux with GTK 3 and WebKitGTK (already there on Linux Mint and most GNOME-based desktops)
 - Python 3
 - An internet connection while generating
-- Your own API key, from [aistudio.google.com/apikey](https://aistudio.google.com/apikey)
 
 ## Install
 
